@@ -46,7 +46,12 @@ function findCoordBin(): string {
  */
 function ensureCoordShim(workspace: string, realCoord: string): string {
   const binDir = join(workspace, '.autoagent', 'bin');
-  if (!existsSync(binDir)) mkdirSync(binDir, { recursive: true });
+  if (!existsSync(binDir)) mkdirSync(binDir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(binDir, 0o700);
+  } catch {
+    // best-effort
+  }
   const shimPath = join(binDir, 'coord');
   const escaped = realCoord.replace(/'/g, `'\\''`);
   const script = `#!/usr/bin/env bash
@@ -65,7 +70,10 @@ exec '${escaped}' "$@"
   if (need) {
     writeFileSync(shimPath, script);
     try {
-      chmodSync(shimPath, 0o755);
+      // 0o700: executable for the owner only. Anything more permissive lets
+      // other local users invoke our coord shim and exercise the coordinator
+      // surface in this workspace.
+      chmodSync(shimPath, 0o700);
     } catch {
       // best-effort
     }
@@ -119,6 +127,14 @@ function ensureClaudeSettingsForSpawn(workspace: string): void {
     },
   };
   writeFileSync(path, JSON.stringify(settings, null, 2));
+  try {
+    // bypassPermissions effectively unlocks shell-level autonomy for the
+    // spawned Claude — tighten the file so other local users can't read
+    // (or worse, edit) what we trust the agent to do.
+    chmodSync(path, 0o600);
+  } catch {
+    // best-effort
+  }
 }
 
 export function spawnAgent(opts: SpawnAgentOpts): SpawnResult {

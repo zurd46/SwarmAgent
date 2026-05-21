@@ -62,10 +62,10 @@ export function getConfig(workspace = workspaceRoot()): AutoAgentConfig {
 
 export function writeDefaultConfig(workspace = workspaceRoot()): { wrote: boolean; path: string } {
   const dir = autoagentDir(workspace);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = configPath(workspace);
   if (existsSync(path)) return { wrote: false, path };
-  writeFileSync(path, JSON.stringify(DEFAULT_CONFIG, null, 2));
+  writeConfigFile(path, JSON.stringify(DEFAULT_CONFIG, null, 2));
   cached = null;
   return { wrote: true, path };
 }
@@ -73,7 +73,7 @@ export function writeDefaultConfig(workspace = workspaceRoot()): { wrote: boolea
 export function setConfig(partial: Partial<AutoAgentConfig>, workspace = workspaceRoot()): AutoAgentConfig {
   const current = getConfig(workspace);
   const next: AutoAgentConfig = { ...current, ...partial };
-  writeFileSync(configPath(workspace), JSON.stringify(next, null, 2));
+  writeConfigFile(configPath(workspace), JSON.stringify(next, null, 2));
   cached = { workspace, config: next };
   return next;
 }

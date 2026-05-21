@@ -57,6 +57,11 @@ export function listTasks(filter?: { status?: TaskStatus; claimed_by?: string })
 export function claimTask(taskId: string, agentId: string): Task | null {
   const db = getDb();
   const ts = now();
+  // IMMEDIATE transaction: take the SQLite write lock at BEGIN so two
+  // processes can't both proceed past the "is it pending?" SELECT before
+  // either has UPDATEd. Without this, a DEFERRED transaction can fail with
+  // SQLITE_BUSY_SNAPSHOT when escalating from read to write, which the
+  // caller would see as an exception rather than a clean "already claimed".
   const result = db.transaction((): Task | null => {
     const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as Task | undefined;
     if (!row) return null;
@@ -67,7 +72,7 @@ export function claimTask(taskId: string, agentId: string): Task | null {
     const updated = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as Task;
     if (updated.claimed_by !== agentId) return null;
     return updated;
-  })();
+  }).immediate();
   if (result) {
     setCurrentTask(agentId, taskId);
     setStatus(agentId, 'busy');
@@ -79,6 +84,9 @@ export function claimTask(taskId: string, agentId: string): Task | null {
 /** Atomic "claim next pending task" — used by hungry agents pulling work. */
 export function claimNextPending(agentId: string, tagFilter?: string): Task | null {
   const db = getDb();
+  // IMMEDIATE because the inner claimTask wants to write; without it the
+  // outer DEFERRED transaction's SELECT runs under a snapshot that may
+  // disagree with the writer's view by the time claimTask UPDATEs.
   return db.transaction((): Task | null => {
     let row: Task | undefined;
     if (tagFilter) {
@@ -95,7 +103,7 @@ export function claimNextPending(agentId: string, tagFilter?: string): Task | nu
     if (!row) return null;
     const claimed = claimTask(row.id, agentId);
     return claimed;
-  })();
+  }).immediate();
 }
 
 export function startTask(taskId: string, agentId: string): void {

@@ -1,8 +1,13 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { writeFileSync, existsSync, mkdirSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { autoagentDir, workspaceRoot } from '../shared/paths.js';
+
+// Force a tight umask before any file/dir is touched: 0o077 means new files
+// land 0600 and new dirs 0700, even when the underlying writer (better-sqlite3
+// native open(2), JSON state dumps, etc.) doesn't pass an explicit mode.
+process.umask(0o077);
 import {
   registerAgent,
   heartbeat,
@@ -68,8 +73,19 @@ function currentAgentId(): string {
 
 function persistIdentity(id: string, name: string): void {
   const dir = join(autoagentDir(), 'agents');
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, name }, null, 2));
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(dir, 0o700);
+  } catch {
+    // best-effort
+  }
+  const file = join(dir, `${id}.json`);
+  writeFileSync(file, JSON.stringify({ id, name }, null, 2));
+  try {
+    chmodSync(file, 0o600);
+  } catch {
+    // best-effort
+  }
 }
 
 function requireAgentOpt(opts: { agent?: string }): string {

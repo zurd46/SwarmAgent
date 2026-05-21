@@ -85,12 +85,17 @@ export function setCurrentTask(id: string, taskId: string | null): void {
 
 export function stopAgent(id: string): void {
   const db = getDb();
-  db.prepare(`UPDATE agents SET status = 'stopped', current_task_id = NULL WHERE id = ?`).run(id);
-  // release locks and unclaim tasks
-  db.prepare(`DELETE FROM file_locks WHERE agent_id = ?`).run(id);
-  db.prepare(
-    `UPDATE tasks SET status = 'pending', claimed_by = NULL, updated_at = ? WHERE claimed_by = ? AND status IN ('claimed','in_progress')`,
-  ).run(now(), id);
+  // All three writes must land or none — otherwise a crash mid-stop leaves
+  // the agent flagged 'stopped' while still holding locks (or claiming tasks)
+  // that nobody else can clean up. IMMEDIATE acquires the write lock at BEGIN
+  // so concurrent stopAgent calls from other processes serialize cleanly.
+  db.transaction(() => {
+    db.prepare(`UPDATE agents SET status = 'stopped', current_task_id = NULL WHERE id = ?`).run(id);
+    db.prepare(`DELETE FROM file_locks WHERE agent_id = ?`).run(id);
+    db.prepare(
+      `UPDATE tasks SET status = 'pending', claimed_by = NULL, updated_at = ? WHERE claimed_by = ? AND status IN ('claimed','in_progress')`,
+    ).run(now(), id);
+  }).immediate();
   logActivity(id, null, 'stop', 'Agent stopped');
 }
 

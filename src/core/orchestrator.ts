@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { writeFileSync, mkdirSync, existsSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { autoagentDir } from '../shared/paths.js';
 import { createTask, claimTask, listTasks } from './tasks.js';
@@ -404,7 +404,12 @@ function sendDispatchKeys(session: string, task: Task): void {
 
 function writeDispatchBriefing(task: Task): string {
   const dir = join(autoagentDir(), 'dispatches');
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(dir, 0o700);
+  } catch {
+    // best-effort
+  }
   const path = join(dir, `${task.id}.md`);
   const body = `# AutoAgent dispatch · ${task.id}
 
@@ -443,6 +448,11 @@ ${task.tags ? `**Tags:** ${task.tags}\n` : ''}
 Now start with step 1.
 `;
   writeFileSync(path, body);
+  try {
+    chmodSync(path, 0o600);
+  } catch {
+    // best-effort
+  }
   return path;
 }
 
