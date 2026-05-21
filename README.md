@@ -128,11 +128,23 @@ The result: a team of Claude instances that behaves like a coordinated team, not
 ### Recommended: one global install, init per project
 
 ```bash
-# install globally once (npm runs `prepare` → builds dist on install)
+# Option A: from a local clone (works right now)
+git clone https://github.com/zurd46/AutoAgent.git swarmagent
+cd swarmagent
+npm install -g .
+
+# Option B: directly from GitHub (works once the repo is pushed)
 npm install -g github:zurd46/AutoAgent
 ```
 
-This exposes `swarmagent` and `coord` on your PATH everywhere. To use SwarmAgent in any project:
+Either route triggers `npm run prepare` which builds `dist/` and links two binaries: `swarmagent` (the TUI) and `coord` (the per-agent CLI). Verify with:
+
+```bash
+which swarmagent && swarmagent --version
+which coord      && coord --version
+```
+
+To use SwarmAgent in any project:
 
 ```bash
 cd /path/to/any/project
