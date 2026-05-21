@@ -1,5 +1,5 @@
 {
-  "name": "autoagent",
+  "name": "swarmagent",
   "version": "0.1.0",
   "description": "TUI orchestrator for multiple coordinated Claude Code instances",
   "type": "module",

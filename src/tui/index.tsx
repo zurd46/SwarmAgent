@@ -2,13 +2,18 @@
 import React from 'react';
 import { render } from 'ink';
 import { Command } from 'commander';
-import { writeFileSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
+import { writeFileSync, existsSync, readFileSync, mkdirSync, chmodSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { App } from './App.js';
 import { startSweeper } from '../core/heartbeat.js';
 import { getDb } from '../shared/db.js';
 import { workspaceRoot, templatesDir, autoagentDir } from '../shared/paths.js';
 import { writeDefaultConfig } from '../shared/config.js';
+
+// Force a tight umask before any file/dir is touched: 0o077 means new files
+// land 0600 and new dirs 0700, even when the underlying writer (better-sqlite3
+// native open(2), JSON state dumps, etc.) doesn't pass an explicit mode.
+process.umask(0o077);
 
 const program = new Command();
 program
@@ -91,6 +96,11 @@ function ensureClaudeSettings(): { wrote: boolean; path: string } {
   const after = JSON.stringify(current, null, 2);
   if (after !== before) {
     writeFileSync(settingsPath, after);
+    try {
+      chmodSync(settingsPath, 0o600);
+    } catch {
+      // best-effort
+    }
     return { wrote: true, path: settingsPath };
   }
   return { wrote: false, path: settingsPath };

@@ -20,6 +20,32 @@ a global `DiffsView` tab). I had to delete my dead code. Cost: ~5 minutes of
 wasted work. If I had grepped for `diff`, `snapshot`, or `file_changes`
 **before** writing any code, I would have found it immediately.
 
+## Multi-process SQLite needs BEGIN IMMEDIATE on write transactions
+
+`coord` is invoked as a separate Node process per call, so the same DB is hit
+by many processes concurrently. `better-sqlite3`'s default `db.transaction(fn)()`
+uses `BEGIN DEFERRED` — a SELECT runs against a read snapshot, then the UPDATE
+upgrades to a write transaction. Under contention, the upgrade can fail with
+`SQLITE_BUSY_SNAPSHOT` (another writer committed in between), surfacing as an
+unhandled error in callers that expected a clean `null`.
+
+Rule: **any `db.transaction(...)` that writes must be invoked with `.immediate()`**.
+This forces `BEGIN IMMEDIATE`, taking the write lock at BEGIN and serializing
+writers cleanly. `busy_timeout` then handles the wait.
+
+Files now using `.immediate()`: `claimTask`, `claimNextPending`, `acquireLock`,
+`releaseLock`, `releaseAllLocksForAgent`, `sweepExpiredLocks`, `stopAgent`.
+
+## When releasing a lock, snapshot the file BEFORE deleting the lock row
+
+Anything done after deleting the lock row but before reading the post-edit
+file from disk is a TOCTOU window: a racing agent can grab the lock and
+modify the file in between, and your "diff captured on release" will record
+their changes as yours. Pattern: read the current bytes while you still
+hold the lock, then atomically delete the lock row, then build the diff
+using the bytes you cached. Same applies whenever you compute "what
+changed" by re-reading the filesystem.
+
 ## In the TUI, narrower is fine; vertical space is precious
 
 Adding panels to `App.tsx`: prefer placing them in an existing row
