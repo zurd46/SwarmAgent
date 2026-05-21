@@ -83,6 +83,25 @@ export function setCurrentTask(id: string, taskId: string | null): void {
     .run(taskId, now(), id);
 }
 
+/**
+ * One-shot agent state transition — fewer fsyncs than separate setStatus +
+ * setCurrentTask calls. Task transitions (claim/complete/fail/release) flip
+ * both fields together; merging them into a single UPDATE shaves a write
+ * round-trip off every task lifecycle event and keeps the resulting state
+ * change atomic to outside observers.
+ */
+export function setStatusWithTask(
+  id: string,
+  status: AgentStatus,
+  taskId: string | null,
+): void {
+  getDb()
+    .prepare(
+      'UPDATE agents SET status = ?, current_task_id = ?, last_heartbeat = ? WHERE id = ?',
+    )
+    .run(status, taskId, now(), id);
+}
+
 export function stopAgent(id: string): void {
   const db = getDb();
   // All three writes must land or none — otherwise a crash mid-stop leaves
@@ -102,6 +121,15 @@ export function stopAgent(id: string): void {
 export function sweepStale(): number {
   const db = getDb();
   const cutoff = now() - STALE_AFTER_MS;
+  // Fast path: if the oldest live heartbeat is still within the window, no
+  // agent can possibly be stale — skip the UPDATE so we don't push a no-op
+  // write transaction through WAL every sweep tick on a healthy swarm.
+  const minRow = db
+    .prepare(
+      `SELECT MIN(last_heartbeat) AS min_hb FROM agents WHERE status IN ('idle','busy')`,
+    )
+    .get() as { min_hb: number | null };
+  if (minRow.min_hb === null || minRow.min_hb >= cutoff) return 0;
   const info = db
     .prepare(
       `UPDATE agents SET status = 'stale' WHERE last_heartbeat < ? AND status IN ('idle','busy')`,
@@ -109,6 +137,12 @@ export function sweepStale(): number {
     .run(cutoff);
   return info.changes;
 }
+
+// How long an identical "progress" message from the same agent is suppressed.
+// Agents commonly loop `coord progress "still working on X"` while a step
+// hangs; without dedupe the activity feed (and the TUI re-renders) get
+// flooded with rows that carry zero new information.
+export const PROGRESS_DEDUPE_WINDOW_MS = 60_000;
 
 export function logActivity(
   agentId: string,
@@ -122,11 +156,27 @@ export function logActivity(
   // control bytes in the message would otherwise corrupt those readers.
   const safeKind = sanitizeAndCap(kind, 32);
   const safeMessage = sanitizeAndCap(message, LIMITS.activityMessage);
-  getDb()
-    .prepare(
-      'INSERT INTO activity (id, agent_id, task_id, kind, message, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-    )
-    .run(newActivityId(), agentId, taskId, safeKind, safeMessage, now());
+  const db = getDb();
+  const ts = now();
+  if (safeKind === 'progress') {
+    const last = db
+      .prepare(
+        `SELECT message, created_at FROM activity
+           WHERE agent_id = ? AND kind = 'progress'
+           ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(agentId) as { message: string; created_at: number } | undefined;
+    if (
+      last &&
+      last.message === safeMessage &&
+      ts - last.created_at < PROGRESS_DEDUPE_WINDOW_MS
+    ) {
+      return;
+    }
+  }
+  db.prepare(
+    'INSERT INTO activity (id, agent_id, task_id, kind, message, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run(newActivityId(), agentId, taskId, safeKind, safeMessage, ts);
 }
 
 export function recentActivity(limit = 100): Array<{

@@ -8,40 +8,13 @@ import { swarmagentDir, workspaceRoot } from '../shared/paths.js';
 // land 0600 and new dirs 0700, even when the underlying writer (better-sqlite3
 // native open(2), JSON state dumps, etc.) doesn't pass an explicit mode.
 process.umask(0o077);
-import {
-  registerAgent,
-  heartbeat,
-  listAgents,
-  getAgent,
-  stopAgent,
-  logActivity,
-  recentActivity,
-  setStatus,
-} from '../core/registry.js';
-import {
-  createTask,
-  listTasks,
-  getTask,
-  claimTask,
-  claimNextPending,
-  startTask,
-  completeTask,
-  failTask,
-  releaseTask,
-  blockTask,
-  cancelTask,
-} from '../core/tasks.js';
-import {
-  acquireLock,
-  releaseLock,
-  releaseAllLocksForAgent,
-  listLocks,
-  findLock,
-  LockError,
-} from '../core/locks.js';
-import { addKnowledge, listKnowledge, searchKnowledge } from '../core/knowledge.js';
-import { sendMessage, inboxFor, markRead } from '../core/messages.js';
-import { listFileChanges, changesForAgent, changesForTask } from '../core/diffs.js';
+
+// Core modules (registry, tasks, locks, knowledge, messages, diffs) and the
+// SQLite layer they pull in via db.js cost ~7ms combined to load. We import
+// them on-demand inside each action handler so commands that don't touch
+// them — and especially `--help` / `--version` — start measurably faster.
+// Node's ESM loader memoizes dynamic imports, so a command that needs the
+// same module twice still pays the cost only once per process.
 import type { TaskStatus } from '../shared/types.js';
 
 const program = new Command();
@@ -151,6 +124,15 @@ function validatePositiveInt(value: string, flag: string, max: number): number {
   return n;
 }
 
+function validateNonNegativeInt(value: string, flag: string, max: number): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0) {
+    err(`${flag} must be a non-negative integer`);
+  }
+  if (n > max) err(`${flag} must be <= ${max}`);
+  return n;
+}
+
 function validateEnum<T extends string>(
   value: string,
   allowed: readonly T[],
@@ -204,7 +186,7 @@ program
   .requiredOption('--name <name>', 'human-readable name')
   .option('--tmux <session>', 'tmux session name')
   .option('--meta <json>', 'arbitrary metadata as JSON string')
-  .action((opts) => {
+  .action(async (opts) => {
     const id = validateAgentId(opts.id, '--id');
     const name = validateString(opts.name, '--name', MAX_NAME_LEN);
     const tmux = opts.tmux
@@ -222,6 +204,7 @@ program
         err('--meta must be valid JSON');
       }
     }
+    const { registerAgent } = await import('../core/registry.js');
     const agent = registerAgent({
       id,
       name,
@@ -239,11 +222,12 @@ program
   .description('Send a heartbeat so the coordinator knows this agent is alive')
   .option('--agent <id>', 'agent id (defaults to SWARMAGENT_AGENT_ID)')
   .option('--status <s>', 'optional status: idle|busy|stale|stopped')
-  .action((opts) => {
+  .action(async (opts) => {
     const id = requireAgentOpt(opts);
     const status = opts.status
       ? validateEnum(opts.status, AGENT_STATUSES, '--status')
       : undefined;
+    const { heartbeat } = await import('../core/registry.js');
     heartbeat(id, status);
     ok({ ok: true, id, ts: Date.now() });
   });
@@ -252,8 +236,9 @@ program
   .command('whoami')
   .description('Print the current agent identity')
   .option('--agent <id>', 'agent id')
-  .action((opts) => {
+  .action(async (opts) => {
     const id = requireAgentOpt(opts);
+    const { getAgent } = await import('../core/registry.js');
     const a = getAgent(id);
     if (!a) err(`agent ${id} not registered`);
     ok(a);
@@ -263,8 +248,9 @@ program
   .command('stop')
   .description('Mark agent as stopped, release all locks, unclaim tasks')
   .option('--agent <id>', 'agent id')
-  .action((opts) => {
+  .action(async (opts) => {
     const id = requireAgentOpt(opts);
+    const { stopAgent } = await import('../core/registry.js');
     stopAgent(id);
     ok({ ok: true });
   });
@@ -272,7 +258,10 @@ program
 program
   .command('agents')
   .description('List all known agents')
-  .action(() => ok(listAgents()));
+  .action(async () => {
+    const { listAgents } = await import('../core/registry.js');
+    ok(listAgents());
+  });
 
 // ---------- tasks ----------
 
@@ -285,10 +274,11 @@ task
   .option('--desc <description>', 'task description', '')
   .option('--tags <tags>', 'comma-separated tags', '')
   .option('--parent <task_id>', 'parent task id')
-  .action((opts) => {
+  .action(async (opts) => {
     const title = validateString(opts.title, '--title', MAX_TITLE_LEN);
     const desc = validateString(opts.desc ?? '', '--desc', MAX_CONTENT_LEN);
     const parent = opts.parent ? validateTaskId(opts.parent, '--parent') : null;
+    const { createTask } = await import('../core/tasks.js');
     const t = createTask({
       title,
       description: desc,
@@ -304,18 +294,20 @@ task
   .option('--status <s>', 'filter by status')
   .option('--mine', 'only tasks claimed by the current agent')
   .option('--agent <id>', 'agent id (with --mine)')
-  .action((opts) => {
+  .action(async (opts) => {
     const filter: { status?: TaskStatus; claimed_by?: string } = {};
     if (opts.status) filter.status = validateEnum(opts.status, TASK_STATUSES, '--status');
     if (opts.mine) filter.claimed_by = requireAgentOpt(opts);
+    const { listTasks } = await import('../core/tasks.js');
     ok(listTasks(filter));
   });
 
 task
   .command('show <id>')
   .description('Show a single task')
-  .action((id) => {
+  .action(async (id) => {
     const taskId = validateTaskId(id);
+    const { getTask } = await import('../core/tasks.js');
     const t = getTask(taskId);
     if (!t) err(`no such task ${taskId}`);
     ok(t);
@@ -325,9 +317,10 @@ task
   .command('claim <id>')
   .description('Atomically claim a pending task')
   .option('--agent <id>', 'agent id')
-  .action((id, opts) => {
+  .action(async (id, opts) => {
     const taskId = validateTaskId(id);
     const agentId = requireAgentOpt(opts);
+    const { claimTask } = await import('../core/tasks.js');
     const claimed = claimTask(taskId, agentId);
     if (!claimed) err(`could not claim ${taskId} (already taken or not pending)`, 2);
     ok(claimed);
@@ -338,9 +331,10 @@ task
   .description('Atomically pull the next pending task from the queue')
   .option('--agent <id>', 'agent id')
   .option('--tag <tag>', 'restrict to tasks with this tag')
-  .action((opts) => {
+  .action(async (opts) => {
     const agentId = requireAgentOpt(opts);
     const tag = opts.tag ? parseTagsCsv(opts.tag)[0] : undefined;
+    const { claimNextPending } = await import('../core/tasks.js');
     const claimed = claimNextPending(agentId, tag);
     if (!claimed) err('no pending tasks available', 3);
     ok(claimed);
@@ -350,9 +344,10 @@ task
   .command('start <id>')
   .description('Mark a claimed task as in_progress')
   .option('--agent <id>', 'agent id')
-  .action((id, opts) => {
+  .action(async (id, opts) => {
     const taskId = validateTaskId(id);
     const agentId = requireAgentOpt(opts);
+    const { startTask, getTask } = await import('../core/tasks.js');
     startTask(taskId, agentId);
     ok(getTask(taskId));
   });
@@ -362,10 +357,11 @@ task
   .description('Mark a task as blocked, with a reason')
   .requiredOption('--reason <reason>', 'why is it blocked')
   .option('--agent <id>', 'agent id')
-  .action((id, opts) => {
+  .action(async (id, opts) => {
     const taskId = validateTaskId(id);
     const agentId = requireAgentOpt(opts);
     const reason = validateString(opts.reason, '--reason', MAX_REASON_LEN);
+    const { blockTask, getTask } = await import('../core/tasks.js');
     blockTask(taskId, agentId, reason);
     ok(getTask(taskId));
   });
@@ -375,12 +371,13 @@ task
   .description('Mark task as done')
   .option('--result <result>', 'short summary of result')
   .option('--agent <id>', 'agent id')
-  .action((id, opts) => {
+  .action(async (id, opts) => {
     const taskId = validateTaskId(id);
     const agentId = requireAgentOpt(opts);
     const result = opts.result
       ? validateString(opts.result, '--result', MAX_CONTENT_LEN)
       : undefined;
+    const { completeTask, getTask } = await import('../core/tasks.js');
     completeTask(taskId, agentId, result);
     ok(getTask(taskId));
   });
@@ -390,10 +387,11 @@ task
   .description('Mark task as failed')
   .requiredOption('--reason <reason>', 'failure reason')
   .option('--agent <id>', 'agent id')
-  .action((id, opts) => {
+  .action(async (id, opts) => {
     const taskId = validateTaskId(id);
     const agentId = requireAgentOpt(opts);
     const reason = validateString(opts.reason, '--reason', MAX_REASON_LEN);
+    const { failTask, getTask } = await import('../core/tasks.js');
     failTask(taskId, agentId, reason);
     ok(getTask(taskId));
   });
@@ -402,9 +400,10 @@ task
   .command('release <id>')
   .description('Release the task back to the pending pool')
   .option('--agent <id>', 'agent id')
-  .action((id, opts) => {
+  .action(async (id, opts) => {
     const taskId = validateTaskId(id);
     const agentId = requireAgentOpt(opts);
+    const { releaseTask, getTask } = await import('../core/tasks.js');
     releaseTask(taskId, agentId);
     ok(getTask(taskId));
   });
@@ -412,8 +411,9 @@ task
 task
   .command('cancel <id>')
   .description('Cancel a task (orchestrator action)')
-  .action((id) => {
+  .action(async (id) => {
     const taskId = validateTaskId(id);
+    const { cancelTask, getTask } = await import('../core/tasks.js');
     cancelTask(taskId);
     ok(getTask(taskId));
   });
@@ -429,13 +429,14 @@ lock
   .option('--task <id>', 'associated task id')
   .option('--ttl <ms>', 'lock TTL in ms', '300000')
   .option('--reason <reason>', 'why you need the lock')
-  .action((path, opts) => {
+  .action(async (path, opts) => {
     const agentId = requireAgentOpt(opts);
     const taskId = opts.task ? validateTaskId(opts.task, '--task') : null;
     const ttl = validatePositiveInt(opts.ttl, '--ttl', MAX_TTL_MS);
     const reason = opts.reason
       ? validateString(opts.reason, '--reason', MAX_REASON_LEN)
       : undefined;
+    const { acquireLock, LockError } = await import('../core/locks.js');
     try {
       const l = acquireLock({
         path,
@@ -457,8 +458,9 @@ lock
   .command('release <path>')
   .description('Release a lock you hold')
   .option('--agent <id>', 'agent id')
-  .action((path, opts) => {
+  .action(async (path, opts) => {
     const agentId = requireAgentOpt(opts);
+    const { releaseLock, LockError } = await import('../core/locks.js');
     try {
       const released = releaseLock(path, agentId);
       ok({ released });
@@ -472,8 +474,9 @@ lock
   .command('release-all')
   .description('Release all locks held by this agent')
   .option('--agent <id>', 'agent id')
-  .action((opts) => {
+  .action(async (opts) => {
     const agentId = requireAgentOpt(opts);
+    const { releaseAllLocksForAgent } = await import('../core/locks.js');
     const n = releaseAllLocksForAgent(agentId);
     ok({ released: n });
   });
@@ -481,12 +484,16 @@ lock
 lock
   .command('list')
   .description('List all active locks')
-  .action(() => ok(listLocks()));
+  .action(async () => {
+    const { listLocks } = await import('../core/locks.js');
+    ok(listLocks());
+  });
 
 lock
   .command('check <path>')
   .description('Check if a path is locked')
-  .action((path) => {
+  .action(async (path) => {
+    const { findLock, LockError } = await import('../core/locks.js');
     try {
       const l = findLock(path);
       ok(l ?? { locked: false });
@@ -509,12 +516,13 @@ know
   .option('--task <id>', 'associated task id')
   .option('--tags <tags>', 'comma-separated tags', '')
   .option('--agent <id>', 'agent id')
-  .action((opts) => {
+  .action(async (opts) => {
     const agentId = requireAgentOpt(opts);
     const kind = validateEnum(opts.kind, KNOWLEDGE_KINDS, '--kind');
     const title = validateString(opts.title, '--title', MAX_TITLE_LEN);
     const content = validateString(opts.content, '--content', MAX_CONTENT_LEN);
     const taskId = opts.task ? validateTaskId(opts.task, '--task') : null;
+    const { addKnowledge } = await import('../core/knowledge.js');
     const k = addKnowledge({
       agent_id: agentId,
       task_id: taskId,
@@ -530,18 +538,25 @@ know
   .command('list')
   .description('List recent knowledge entries')
   .option('--limit <n>', 'max entries', '50')
-  .action((opts) =>
-    ok(listKnowledge(validatePositiveInt(opts.limit, '--limit', 10_000))),
-  );
+  .option('--offset <n>', 'skip the first N entries', '0')
+  .action(async (opts) => {
+    const limit = validatePositiveInt(opts.limit, '--limit', 1_000);
+    const offset = validateNonNegativeInt(opts.offset, '--offset', 100_000);
+    const { listKnowledge } = await import('../core/knowledge.js');
+    ok(listKnowledge(limit, offset));
+  });
 
 know
   .command('search <query>')
   .description('Full-text search the knowledge base')
   .option('--limit <n>', 'max results', '20')
-  .action((query, opts) => {
+  .option('--offset <n>', 'skip the first N results', '0')
+  .action(async (query, opts) => {
     const q = validateString(query, 'query', MAX_CONTENT_LEN);
-    const limit = validatePositiveInt(opts.limit, '--limit', 10_000);
-    ok(searchKnowledge(q, limit));
+    const limit = validatePositiveInt(opts.limit, '--limit', 200);
+    const offset = validateNonNegativeInt(opts.offset, '--offset', 100_000);
+    const { searchKnowledge } = await import('../core/knowledge.js');
+    ok(searchKnowledge(q, limit, offset));
   });
 
 // ---------- messages ----------
@@ -555,11 +570,12 @@ msg
   .option('--to <agent_id>', 'recipient agent id (omit to broadcast)')
   .option('--task <id>', 'associated task id')
   .option('--agent <id>', 'sender agent id')
-  .action((opts) => {
+  .action(async (opts) => {
     const from = requireAgentOpt(opts);
     const to = opts.to ? validateAgentId(opts.to, '--to') : null;
     const taskId = opts.task ? validateTaskId(opts.task, '--task') : null;
     const content = validateString(opts.content, '--content', MAX_CONTENT_LEN);
+    const { sendMessage } = await import('../core/messages.js');
     const m = sendMessage({
       from_agent: from,
       to_agent: to,
@@ -574,17 +590,23 @@ msg
   .description('Read unread (or all) messages for this agent')
   .option('--agent <id>', 'agent id')
   .option('--all', 'include already-read messages')
-  .action((opts) => {
+  .option('--limit <n>', 'max results', '100')
+  .option('--offset <n>', 'skip the first N messages', '0')
+  .action(async (opts) => {
     const id = requireAgentOpt(opts);
-    const inbox = inboxFor(id, !opts.all);
+    const limit = validatePositiveInt(opts.limit, '--limit', 500);
+    const offset = validateNonNegativeInt(opts.offset, '--offset', 100_000);
+    const { inboxFor } = await import('../core/messages.js');
+    const inbox = inboxFor(id, { unreadOnly: !opts.all, limit, offset });
     ok(inbox);
   });
 
 msg
   .command('read <id>')
   .description('Mark a message as read')
-  .action((id) => {
+  .action(async (id) => {
     if (!MESSAGE_ID_RE.test(id)) err(`message id must match ${MESSAGE_ID_RE}`);
+    const { markRead } = await import('../core/messages.js');
     markRead(id);
     ok({ ok: true });
   });
@@ -596,10 +618,11 @@ program
   .description('Publish a free-form progress update visible to other agents and the TUI')
   .option('--agent <id>', 'agent id')
   .option('--task <id>', 'associated task id')
-  .action((messageParts, opts) => {
+  .action(async (messageParts, opts) => {
     const agentId = requireAgentOpt(opts);
     const taskId = opts.task ? validateTaskId(opts.task, '--task') : null;
     const message = validateString(messageParts.join(' '), 'progress message', MAX_CONTENT_LEN);
+    const { logActivity } = await import('../core/registry.js');
     logActivity(agentId, taskId, 'progress', message);
     ok({ ok: true });
   });
@@ -608,9 +631,11 @@ program
   .command('activity')
   .description('Show recent activity across all agents')
   .option('--limit <n>', 'max entries', '50')
-  .action((opts) =>
-    ok(recentActivity(validatePositiveInt(opts.limit, '--limit', 10_000))),
-  );
+  .action(async (opts) => {
+    const limit = validatePositiveInt(opts.limit, '--limit', 10_000);
+    const { recentActivity } = await import('../core/registry.js');
+    ok(recentActivity(limit));
+  });
 
 const diff = program.command('diff').description('Recorded file changes (captured on lock release)');
 
@@ -618,30 +643,40 @@ diff
   .command('list')
   .description('List recent file changes across all agents')
   .option('--limit <n>', 'max entries', '50')
-  .action((opts) =>
-    ok(listFileChanges(validatePositiveInt(opts.limit, '--limit', 10_000))),
-  );
+  .action(async (opts) => {
+    const limit = validatePositiveInt(opts.limit, '--limit', 10_000);
+    const { listFileChanges } = await import('../core/diffs.js');
+    ok(listFileChanges(limit));
+  });
 
 diff
   .command('mine')
   .description('List file changes attributed to this agent')
   .option('--agent <id>', 'agent id')
   .option('--limit <n>', 'max entries', '50')
-  .action((opts) => {
+  .action(async (opts) => {
     const id = requireAgentOpt(opts);
     const limit = validatePositiveInt(opts.limit, '--limit', 10_000);
+    const { changesForAgent } = await import('../core/diffs.js');
     ok(changesForAgent(id, limit));
   });
 
 diff
   .command('for-task <task_id>')
   .description('List file changes for a specific task')
-  .action((id) => ok(changesForTask(validateTaskId(id))));
+  .action(async (id) => {
+    const { changesForTask } = await import('../core/diffs.js');
+    ok(changesForTask(validateTaskId(id)));
+  });
 
 program
   .command('status')
   .description('Print a compact status snapshot (agents + their current tasks)')
-  .action(() => {
+  .action(async () => {
+    const [{ listAgents }, { listTasks }] = await Promise.all([
+      import('../core/registry.js'),
+      import('../core/tasks.js'),
+    ]);
     const agents = listAgents();
     const tasks = listTasks();
     ok({

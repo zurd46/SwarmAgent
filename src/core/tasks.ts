@@ -2,7 +2,7 @@ import { getDb, now } from '../shared/db.js';
 import { newTaskId } from '../shared/ids.js';
 import { LIMITS, sanitizeAndCap, sanitizeTagList } from '../shared/sanitize.js';
 import type { Task, TaskStatus } from '../shared/types.js';
-import { logActivity, setCurrentTask, setStatus } from './registry.js';
+import { logActivity, setStatusWithTask } from './registry.js';
 
 export interface CreateTaskInput {
   title: string;
@@ -53,57 +53,77 @@ export function listTasks(filter?: { status?: TaskStatus; claimed_by?: string })
 /**
  * Atomically claim a pending task. Returns the claimed task, or null if it
  * was already taken by another agent (race-condition-safe).
+ *
+ * Implemented as a single `UPDATE ... WHERE status = 'pending' RETURNING *`:
+ * SQLite serializes UPDATEs naturally, so there is no read-then-write race
+ * and we don't need an IMMEDIATE transaction wrapper. The previous version
+ * issued SELECT → UPDATE → SELECT (3 round-trips) inside a write-locked
+ * transaction; this issues 1 statement and never blocks readers.
  */
 export function claimTask(taskId: string, agentId: string): Task | null {
   const db = getDb();
-  const ts = now();
-  // IMMEDIATE transaction: take the SQLite write lock at BEGIN so two
-  // processes can't both proceed past the "is it pending?" SELECT before
-  // either has UPDATEd. Without this, a DEFERRED transaction can fail with
-  // SQLITE_BUSY_SNAPSHOT when escalating from read to write, which the
-  // caller would see as an exception rather than a clean "already claimed".
-  const result = db.transaction((): Task | null => {
-    const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as Task | undefined;
-    if (!row) return null;
-    if (row.status !== 'pending') return null;
-    db.prepare(
-      `UPDATE tasks SET status = 'claimed', claimed_by = ?, updated_at = ? WHERE id = ? AND status = 'pending'`,
-    ).run(agentId, ts, taskId);
-    const updated = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as Task;
-    if (updated.claimed_by !== agentId) return null;
-    return updated;
-  }).immediate();
+  const result = db
+    .prepare(
+      `UPDATE tasks SET status = 'claimed', claimed_by = ?, updated_at = ?
+         WHERE id = ? AND status = 'pending'
+       RETURNING *`,
+    )
+    .get(agentId, now(), taskId) as Task | undefined;
   if (result) {
-    setCurrentTask(agentId, taskId);
-    setStatus(agentId, 'busy');
-    logActivity(agentId, taskId, 'claim', `Claimed task: ${result.title}`);
+    // Bundle the three post-claim writes into one transaction so SQLite
+    // does one WAL fsync at commit, not three.
+    db.transaction(() => {
+      setStatusWithTask(agentId, 'busy', taskId);
+      logActivity(agentId, taskId, 'claim', `Claimed task: ${result.title}`);
+    })();
   }
-  return result;
+  return result ?? null;
 }
 
-/** Atomic "claim next pending task" — used by hungry agents pulling work. */
+/**
+ * Atomic "claim next pending task" — used by hungry agents pulling work.
+ *
+ * Inlines the SELECT-the-oldest-pending + UPDATE...RETURNING into a single
+ * IMMEDIATE transaction. The IMMEDIATE acquires the write lock at BEGIN so
+ * two concurrent callers can't both observe the same `LIMIT 1` row before
+ * either has updated it (which would otherwise force one caller to retry
+ * via SQLITE_BUSY_SNAPSHOT). The earlier implementation nested an outer
+ * transaction around an inner `claimTask` call, doing 4 SELECTs total —
+ * this collapses to 1 SELECT + 1 UPDATE-RETURNING.
+ */
 export function claimNextPending(agentId: string, tagFilter?: string): Task | null {
   const db = getDb();
-  // IMMEDIATE because the inner claimTask wants to write; without it the
-  // outer DEFERRED transaction's SELECT runs under a snapshot that may
-  // disagree with the writer's view by the time claimTask UPDATEs.
-  return db.transaction((): Task | null => {
-    let row: Task | undefined;
-    if (tagFilter) {
-      row = db
-        .prepare(
-          `SELECT * FROM tasks WHERE status = 'pending' AND ',' || tags || ',' LIKE ? ORDER BY created_at ASC LIMIT 1`,
-        )
-        .get(`%,${tagFilter},%`) as Task | undefined;
-    } else {
-      row = db
-        .prepare(`SELECT * FROM tasks WHERE status = 'pending' ORDER BY created_at ASC LIMIT 1`)
-        .get() as Task | undefined;
-    }
+  const result = db.transaction((): Task | null => {
+    const row = tagFilter
+      ? (db
+          .prepare(
+            `SELECT id FROM tasks
+              WHERE status = 'pending' AND ',' || tags || ',' LIKE ?
+              ORDER BY created_at ASC LIMIT 1`,
+          )
+          .get(`%,${tagFilter},%`) as { id: string } | undefined)
+      : (db
+          .prepare(
+            `SELECT id FROM tasks WHERE status = 'pending' ORDER BY created_at ASC LIMIT 1`,
+          )
+          .get() as { id: string } | undefined);
     if (!row) return null;
-    const claimed = claimTask(row.id, agentId);
-    return claimed;
+    const claimed = db
+      .prepare(
+        `UPDATE tasks SET status = 'claimed', claimed_by = ?, updated_at = ?
+           WHERE id = ? AND status = 'pending'
+         RETURNING *`,
+      )
+      .get(agentId, now(), row.id) as Task | undefined;
+    return claimed ?? null;
   }).immediate();
+  if (result) {
+    db.transaction(() => {
+      setStatusWithTask(agentId, 'busy', result.id);
+      logActivity(agentId, result.id, 'claim', `Claimed task: ${result.title}`);
+    })();
+  }
+  return result;
 }
 
 export function startTask(taskId: string, agentId: string): void {
@@ -124,46 +144,52 @@ export function blockTask(taskId: string, agentId: string, reason: string): void
 
 export function completeTask(taskId: string, agentId: string, result?: string): void {
   const db = getDb();
-  const ts = now();
   const safeResult = result == null ? null : sanitizeAndCap(result, LIMITS.taskResult);
-  db.prepare(
-    `UPDATE tasks SET status = 'done', completed_at = ?, updated_at = ?, result = ? WHERE id = ? AND claimed_by = ?`,
-  ).run(ts, ts, safeResult, taskId, agentId);
-  setCurrentTask(agentId, null);
-  setStatus(agentId, 'idle');
-  logActivity(agentId, taskId, 'complete', 'Completed task');
+  // One transaction = one WAL fsync for the task UPDATE + agent UPDATE +
+  // activity INSERT. Previously these were three separate commits.
+  db.transaction(() => {
+    const ts = now();
+    db.prepare(
+      `UPDATE tasks SET status = 'done', completed_at = ?, updated_at = ?, result = ? WHERE id = ? AND claimed_by = ?`,
+    ).run(ts, ts, safeResult, taskId, agentId);
+    setStatusWithTask(agentId, 'idle', null);
+    logActivity(agentId, taskId, 'complete', 'Completed task');
+  })();
 }
 
 export function failTask(taskId: string, agentId: string, reason: string): void {
   const db = getDb();
-  const ts = now();
   const safeReason = sanitizeAndCap(reason, LIMITS.taskResult);
-  db.prepare(
-    `UPDATE tasks SET status = 'failed', completed_at = ?, updated_at = ?, result = ? WHERE id = ? AND claimed_by = ?`,
-  ).run(ts, ts, safeReason, taskId, agentId);
-  setCurrentTask(agentId, null);
-  setStatus(agentId, 'idle');
-  logActivity(agentId, taskId, 'fail', `Failed: ${safeReason}`);
+  db.transaction(() => {
+    const ts = now();
+    db.prepare(
+      `UPDATE tasks SET status = 'failed', completed_at = ?, updated_at = ?, result = ? WHERE id = ? AND claimed_by = ?`,
+    ).run(ts, ts, safeReason, taskId, agentId);
+    setStatusWithTask(agentId, 'idle', null);
+    logActivity(agentId, taskId, 'fail', `Failed: ${safeReason}`);
+  })();
 }
 
 export function releaseTask(taskId: string, agentId: string): void {
   const db = getDb();
-  db.prepare(
-    `UPDATE tasks SET status = 'pending', claimed_by = NULL, updated_at = ? WHERE id = ? AND claimed_by = ?`,
-  ).run(now(), taskId, agentId);
-  setCurrentTask(agentId, null);
-  setStatus(agentId, 'idle');
-  logActivity(agentId, taskId, 'release', 'Released task back to pool');
+  db.transaction(() => {
+    db.prepare(
+      `UPDATE tasks SET status = 'pending', claimed_by = NULL, updated_at = ? WHERE id = ? AND claimed_by = ?`,
+    ).run(now(), taskId, agentId);
+    setStatusWithTask(agentId, 'idle', null);
+    logActivity(agentId, taskId, 'release', 'Released task back to pool');
+  })();
 }
 
 export function cancelTask(taskId: string): void {
   const db = getDb();
-  const t = getTask(taskId);
-  db.prepare(`UPDATE tasks SET status = 'cancelled', updated_at = ? WHERE id = ?`).run(now(), taskId);
-  if (t?.claimed_by) {
-    setCurrentTask(t.claimed_by, null);
-    setStatus(t.claimed_by, 'idle');
-  }
+  db.transaction(() => {
+    const t = getTask(taskId);
+    db.prepare(`UPDATE tasks SET status = 'cancelled', updated_at = ? WHERE id = ?`).run(now(), taskId);
+    if (t?.claimed_by) {
+      setStatusWithTask(t.claimed_by, 'idle', null);
+    }
+  })();
 }
 
 export function deleteTask(taskId: string): void {

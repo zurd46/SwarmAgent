@@ -1,5 +1,5 @@
 import { createPatch } from 'diff';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { getDb, now } from '../shared/db.js';
 import { newActivityId } from '../shared/ids.js';
 import { logActivity } from './registry.js';
@@ -19,19 +19,27 @@ export interface FileChange {
 const MAX_FILE_BYTES = 1_500_000;
 
 function safeRead(path: string): { content: string | null; existed: boolean; binary: boolean } {
-  if (!existsSync(path)) return { content: null, existed: false, binary: false };
+  // One syscall instead of existsSync + readFile: the lock acquire/release
+  // hot paths call this for every snapshot, so cutting a stat per file
+  // adds up when many files are touched in a session.
+  let buf: Buffer;
   try {
-    const buf = readFileSync(path);
-    if (buf.length > MAX_FILE_BYTES) {
-      return { content: null, existed: true, binary: true };
-    }
-    // Treat as binary if it contains a NUL byte in the first 8 KB.
-    const head = buf.subarray(0, Math.min(8192, buf.length));
-    if (head.includes(0)) return { content: null, existed: true, binary: true };
-    return { content: buf.toString('utf8'), existed: true, binary: false };
-  } catch {
+    buf = readFileSync(path);
+  } catch (e) {
+    // ENOENT is the common case for "lock a file that's about to be created".
+    // Anything else (EACCES, EISDIR, …) — fall through to the same "no
+    // snapshot" outcome rather than crashing the caller.
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return { content: null, existed: false, binary: false };
     return { content: null, existed: false, binary: false };
   }
+  if (buf.length > MAX_FILE_BYTES) {
+    return { content: null, existed: true, binary: true };
+  }
+  // Treat as binary if it contains a NUL byte in the first 8 KB.
+  const head = buf.subarray(0, Math.min(8192, buf.length));
+  if (head.includes(0)) return { content: null, existed: true, binary: true };
+  return { content: buf.toString('utf8'), existed: true, binary: false };
 }
 
 export function snapshotFile(path: string, agent_id: string): void {

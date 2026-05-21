@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { writeFileSync, mkdirSync, existsSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { swarmagentDir } from '../shared/paths.js';
-import { createTask, claimTask, listTasks } from './tasks.js';
+import { createTask, claimTask, getTask, listTasks } from './tasks.js';
 import { listAgents, logActivity, setCurrentTask, setStatus } from './registry.js';
 import { sendKeys } from './tmux.js';
 import { spawnAgent, waitForAgentReady } from '../tui/spawn.js';
@@ -525,10 +525,10 @@ export function dispatchReadyPending(opts: { matchTags?: boolean } = {}): Dispat
   const results: DispatchedTask[] = [];
   for (const t of pending) {
     if (t.parent_task_id) {
-      const parents = listTasks().filter((p) => p.id === t.parent_task_id);
-      if (parents.length === 0) continue;
-      const p = parents[0];
-      if (p.status !== 'done') continue;
+      // Direct lookup by primary key — used to listTasks() (full scan) +
+      // .filter(), an O(N) per-pending-task query that turned into an N+1.
+      const parent = getTask(t.parent_task_id);
+      if (!parent || parent.status !== 'done') continue;
     }
     // Respect the concurrency cap.
     const busyNow = listAgents().filter((a) => a.status === 'busy').length;

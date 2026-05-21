@@ -99,6 +99,11 @@ export function acquireLock(opts: {
   // concurrent acquireLock calls from other processes serialize cleanly
   // instead of racing through a DEFERRED snapshot upgrade (which can fail
   // with SQLITE_BUSY_SNAPSHOT on contention).
+  //
+  // Internally we now use `INSERT ... RETURNING *` and `UPDATE ... RETURNING *`
+  // to fold the previous trailing `SELECT * FROM file_locks WHERE path = ?`
+  // into the same statement — saves a SQLite round-trip on every acquire
+  // and shrinks the critical section the IMMEDIATE write lock is held for.
   const { result, refresh } = db.transaction((): { result: FileLock; refresh: boolean } => {
     const existing = db.prepare('SELECT * FROM file_locks WHERE path = ?').get(path) as
       | FileLock
@@ -107,12 +112,12 @@ export function acquireLock(opts: {
       if (existing.agent_id === opts.agent_id) {
         // refresh own lock — do NOT re-snapshot the file (would clobber the
         // pre-edit content with the half-edited current content).
-        db.prepare('UPDATE file_locks SET expires_at = ?, reason = ? WHERE path = ?').run(
-          expires,
-          opts.reason ?? existing.reason,
-          path,
-        );
-        const refreshed = db.prepare('SELECT * FROM file_locks WHERE path = ?').get(path) as FileLock;
+        const refreshed = db
+          .prepare(
+            `UPDATE file_locks SET expires_at = ?, reason = ? WHERE path = ?
+             RETURNING *`,
+          )
+          .get(expires, opts.reason ?? existing.reason, path) as FileLock;
         return { result: refreshed, refresh: true };
       }
       if (existing.expires_at > ts) {
@@ -128,12 +133,14 @@ export function acquireLock(opts: {
       dropSnapshotsForPath(path);
       logActivity(opts.agent_id, opts.task_id ?? null, 'lock-takeover', `Took over expired lock on ${path} from ${existing.agent_id}`);
     }
-    db.prepare(
-      `INSERT INTO file_locks (path, agent_id, task_id, acquired_at, expires_at, reason)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    ).run(path, opts.agent_id, opts.task_id ?? null, ts, expires, opts.reason ?? null);
+    const fresh = db
+      .prepare(
+        `INSERT INTO file_locks (path, agent_id, task_id, acquired_at, expires_at, reason)
+         VALUES (?, ?, ?, ?, ?, ?)
+         RETURNING *`,
+      )
+      .get(path, opts.agent_id, opts.task_id ?? null, ts, expires, opts.reason ?? null) as FileLock;
     logActivity(opts.agent_id, opts.task_id ?? null, 'lock', `Locked ${path}`);
-    const fresh = db.prepare('SELECT * FROM file_locks WHERE path = ?').get(path) as FileLock;
     return { result: fresh, refresh: false };
   }).immediate();
 
@@ -159,17 +166,14 @@ export function releaseLock(path: string, agent_id: string): boolean {
   // DELETE and the disk read, producing a misattributed diff.
   const after = capture ? readCurrentForDiff(norm) : null;
 
-  const released = db.transaction((): { ok: boolean; task_id: string | null } => {
-    const lock = db
-      .prepare('SELECT task_id FROM file_locks WHERE path = ? AND agent_id = ?')
-      .get(norm, agent_id) as { task_id: string | null } | undefined;
-    const info = db
-      .prepare('DELETE FROM file_locks WHERE path = ? AND agent_id = ?')
-      .run(norm, agent_id);
-    return { ok: info.changes > 0, task_id: lock?.task_id ?? null };
-  }).immediate();
+  // Single-statement release: `DELETE ... RETURNING task_id` is atomic on its
+  // own, so we drop the previous IMMEDIATE-wrapped (SELECT + DELETE) pair —
+  // shrinks the write window and removes one prepared-statement step.
+  const released = db
+    .prepare('DELETE FROM file_locks WHERE path = ? AND agent_id = ? RETURNING task_id')
+    .get(norm, agent_id) as { task_id: string | null } | undefined;
 
-  if (!released.ok) return false;
+  if (!released) return false;
 
   if (capture) {
     try {
@@ -231,14 +235,23 @@ export function findLock(path: string): FileLock | null {
 export function sweepExpiredLocks(): number {
   const db = getDb();
   const ts = now();
-  return db.transaction((): number => {
-    // Drop orphan snapshots for any (path, agent_id) we're about to expire so
-    // the lock_snapshots table doesn't accumulate dead rows.
-    const expiring = db
-      .prepare('SELECT path, agent_id FROM file_locks WHERE expires_at < ?')
-      .all(ts) as Array<{ path: string; agent_id: string }>;
-    for (const e of expiring) dropSnapshot(e.path, e.agent_id);
-    const info = db.prepare('DELETE FROM file_locks WHERE expires_at < ?').run(ts);
-    return info.changes;
-  }).immediate();
+  // Fast path: if the earliest-expiring lock is still alive, skip the write
+  // transaction. With default 5-minute TTLs the common case is "nothing
+  // expired", so blindly opening an IMMEDIATE transaction every sweep wastes
+  // WAL writes and contends with real lock acquires.
+  const minRow = db
+    .prepare('SELECT MIN(expires_at) AS min_exp FROM file_locks')
+    .get() as { min_exp: number | null };
+  if (minRow.min_exp === null || minRow.min_exp >= ts) return 0;
+  // Single-statement sweep: `DELETE ... RETURNING path, agent_id` does the
+  // delete and gives us the rows that went away in one shot — replaces the
+  // earlier (SELECT, then DELETE) pair that doubled the prepared statements.
+  // The implicit transaction around a single DML statement is enough; we
+  // drop the explicit IMMEDIATE wrapper so we don't hold the write lock
+  // while computing JS-side snapshot cleanups.
+  const expired = db
+    .prepare('DELETE FROM file_locks WHERE expires_at < ? RETURNING path, agent_id')
+    .all(ts) as Array<{ path: string; agent_id: string }>;
+  for (const e of expired) dropSnapshot(e.path, e.agent_id);
+  return expired.length;
 }

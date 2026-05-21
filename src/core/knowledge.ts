@@ -62,14 +62,39 @@ export function addKnowledge(input: AddKnowledgeInput): Knowledge {
   return getDb().prepare('SELECT * FROM knowledge WHERE id = ?').get(id) as Knowledge;
 }
 
-export function listKnowledge(limit = 200): Knowledge[] {
-  return getDb()
-    .prepare('SELECT * FROM knowledge ORDER BY created_at DESC LIMIT ?')
-    .all(limit) as Knowledge[];
+// Hard caps protect the shared DB from a runaway caller streaming the whole
+// table back. Defaults match historical CLI behaviour; pagination is opt-in.
+export const KNOWLEDGE_LIST_DEFAULT_LIMIT = 200;
+export const KNOWLEDGE_LIST_MAX_LIMIT = 1_000;
+export const KNOWLEDGE_SEARCH_DEFAULT_LIMIT = 50;
+export const KNOWLEDGE_SEARCH_MAX_LIMIT = 200;
+
+function clampLimit(value: number | undefined, defaultValue: number, maxValue: number): number {
+  if (value == null || !Number.isFinite(value) || value <= 0) return defaultValue;
+  return Math.min(Math.floor(value), maxValue);
 }
 
-export function searchKnowledge(query: string, limit = 50): Knowledge[] {
+function clampOffset(value: number | undefined): number {
+  if (value == null || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.floor(value);
+}
+
+export function listKnowledge(limit = KNOWLEDGE_LIST_DEFAULT_LIMIT, offset = 0): Knowledge[] {
+  const lim = clampLimit(limit, KNOWLEDGE_LIST_DEFAULT_LIMIT, KNOWLEDGE_LIST_MAX_LIMIT);
+  const off = clampOffset(offset);
+  return getDb()
+    .prepare('SELECT * FROM knowledge ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?')
+    .all(lim, off) as Knowledge[];
+}
+
+export function searchKnowledge(
+  query: string,
+  limit: number = KNOWLEDGE_SEARCH_DEFAULT_LIMIT,
+  offset: number = 0,
+): Knowledge[] {
   const db = getDb();
+  const lim = clampLimit(limit, KNOWLEDGE_SEARCH_DEFAULT_LIMIT, KNOWLEDGE_SEARCH_MAX_LIMIT);
+  const off = clampOffset(offset);
   // Sanitize, tokenize on whitespace, escape FTS5 specials, and apply prefix
   // matching to each term so "token" matches "tokens", "auth" matches
   // "authentication", etc. We cap the token count so a query like
@@ -89,10 +114,10 @@ export function searchKnowledge(query: string, limit = 50): Knowledge[] {
         `SELECT k.* FROM knowledge k
            JOIN knowledge_fts f ON f.rowid = k.rowid
           WHERE knowledge_fts MATCH ?
-          ORDER BY k.created_at DESC
-          LIMIT ?`,
+          ORDER BY k.created_at DESC, k.id DESC
+          LIMIT ? OFFSET ?`,
       )
-      .all(fts, limit) as Knowledge[];
+      .all(fts, lim, off) as Knowledge[];
   } catch {
     // FTS5 can still reject pathological inputs (e.g. only-punctuation). Fall
     // back to a parameterized LIKE search against the sanitized query.
@@ -103,9 +128,9 @@ export function searchKnowledge(query: string, limit = 50): Knowledge[] {
             WHERE title LIKE ? ESCAPE '\\'
                OR content LIKE ? ESCAPE '\\'
                OR tags LIKE ? ESCAPE '\\'
-            ORDER BY created_at DESC LIMIT ?`,
+            ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
       )
-      .all(like, like, like, limit) as Knowledge[];
+      .all(like, like, like, lim, off) as Knowledge[];
   }
 }
 

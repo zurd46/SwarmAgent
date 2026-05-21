@@ -187,6 +187,47 @@ function migrate(db: Database.Database): void {
         CREATE INDEX IF NOT EXISTS idx_file_changes_task ON file_changes(task_id);
       `,
     },
+    {
+      // Inbox + knowledge hot paths previously did full-table scans:
+      //   - knowledge ORDER BY created_at DESC LIMIT N had no supporting index
+      //   - messages inbox filtered by (to_agent, read) and ordered by
+      //     created_at, but the old (to_agent, read) index did not cover the
+      //     sort and forced SQLite to materialise + sort the entire result.
+      // The two composite indexes below let the planner satisfy both the
+      // recipient/unread filter and the chronological order with a single
+      // index seek per branch of the OR (direct vs. broadcast).
+      v: 3,
+      up: `
+        CREATE INDEX IF NOT EXISTS idx_knowledge_created
+          ON knowledge(created_at DESC);
+
+        DROP INDEX IF EXISTS idx_messages_to;
+        CREATE INDEX IF NOT EXISTS idx_messages_recipient_unread_created
+          ON messages(to_agent, read, created_at);
+        CREATE INDEX IF NOT EXISTS idx_messages_created
+          ON messages(created_at DESC);
+      `,
+    },
+    {
+      // Storage-layer hot paths still scanned full tables:
+      //   - sweepExpiredLocks runs every ~5s and filters file_locks by
+      //     expires_at; without an index it does a full table scan of every
+      //     live lock on each tick. With many active locks this contends
+      //     with concurrent acquireLock writers.
+      //   - claimNextPending fetches the oldest pending task with
+      //     `status='pending' ORDER BY created_at ASC LIMIT 1`. The existing
+      //     idx_tasks_status only narrows the candidate set; SQLite still has
+      //     to scan + sort those rows by created_at on every claim. A
+      //     compound (status, created_at) index lets the planner satisfy
+      //     both the filter and the order with a single index seek.
+      v: 4,
+      up: `
+        CREATE INDEX IF NOT EXISTS idx_locks_expires
+          ON file_locks(expires_at);
+        CREATE INDEX IF NOT EXISTS idx_tasks_status_created
+          ON tasks(status, created_at);
+      `,
+    },
   ];
 
   const apply = db.transaction((m: { v: number; up: string }) => {
