@@ -1,0 +1,47 @@
+{
+  "name": "autoagent",
+  "version": "0.1.0",
+  "description": "TUI orchestrator for multiple coordinated Claude Code instances",
+  "type": "module",
+  "bin": {
+    "autoagent": "./dist/tui/index.js",
+    "coord": "./dist/coord/index.js"
+  },
+  "files": [
+    "dist",
+    "templates",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && chmod +x dist/tui/index.js dist/coord/index.js",
+    "prepare": "npm run build",
+    "dev": "tsx src/tui/index.tsx",
+    "coord": "tsx src/coord/index.ts",
+    "watch": "tsc -p tsconfig.json --watch",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "link": "npm run build && npm link"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.5.0",
+    "chalk": "^5.3.0",
+    "chokidar": "^4.0.1",
+    "commander": "^12.1.0",
+    "diff": "^7.0.0",
+    "ink": "^5.0.1",
+    "ink-text-input": "^6.0.0",
+    "nanoid": "^5.0.7",
+    "react": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.11",
+    "@types/diff": "^6.0.0",
+    "@types/node": "^22.7.0",
+    "@types/react": "^18.3.10",
+    "tsx": "^4.19.1",
+    "typescript": "^5.6.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
