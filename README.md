@@ -200,25 +200,50 @@ Once attached, you have a normal Claude Code session — except `coord` is on `P
 
 ## Respecting Claude Code's rate limits
 
-Running 5 Claude Code instances in parallel uses 5× the tokens of one. Per `.swarmagent/config.json`:
+Every spawned agent uses the same Claude auth as the orchestrator — so 5 agents = 5× the token rate of a single instance. To keep a swarm survivable on real Claude plans, SwarmAgent ships **plan presets** plus a hard cap.
+
+### Pick your plan once
+
+```bash
+swarmagent config plan max5x      # sets sensible defaults for that plan
+swarmagent config plans           # show all presets
+swarmagent config show            # what's currently active
+swarmagent config set max_concurrent_agents 6   # explicit override
+```
+
+| Plan preset | Recommended | Soft ceiling | Why |
+|---|---|---|---|
+| `pro` | **2** | 3 | Claude Pro · ~45 msg / 5h. A single agent burns its share in ~1h |
+| `max5x` | **5** | 8 | Claude Max 5× · ~225 msg / 5h. The realistic default for serious work |
+| `max20x` | **10** | 15 | Claude Max 20× · ~900 msg / 5h |
+| `api` | **15** | 30 | Anthropic API key — limited by your tier + spend, not subscription |
+| `custom` | 3 | 10 | No plan-aware safeguards — you're on your own |
+
+The **absolute hard cap is 50** regardless of plan or config — above that, RAM per Claude instance (~200 MB each), tmux-pane polling cost, and lock contention dominate. Edit `ABSOLUTE_HARD_CAP` in [src/shared/config.ts](src/shared/config.ts) if you genuinely need more (and have the budget).
+
+### What gets enforced
+
+- **`max_concurrent_agents`**: hard ceiling. `[p]` dispatch and the auto-redispatcher never push more than this into `busy`. Excess tasks stay `pending` and are picked up as agents free.
+- **`stagger_spawn_ms`**: delay between spawning successive agents in one dispatch (default 1500 ms) — prevents burst auth/rate-limit hits.
+- **`default_plan_size`**: the planner system-prompt asks Claude to keep decomposed plans within this many tasks. Smaller plans → less rate-limit pressure.
+- **`detect_rate_limits`** *(default true)*: every ~15 s the orchestrator scans each agent's tmux pane for strings like `429`, `rate limit`, `usage limit reached`, `too many requests`. On hit, an entry is written to the Activity feed so you see the limit *as it happens* rather than wondering why agents are stuck.
+
+### Example `.swarmagent/config.json`
 
 ```json
 {
-  "max_concurrent_agents": 3,
+  "plan": "max5x",
+  "max_concurrent_agents": 5,
   "stagger_spawn_ms": 1500,
-  "default_plan_size": 4,
-  "default_max_new_agents": 3,
+  "default_plan_size": 5,
+  "default_max_new_agents": 5,
   "capture_diffs": true,
-  "auto_confirm_prompts": true
+  "auto_confirm_prompts": true,
+  "detect_rate_limits": true
 }
 ```
 
-- `max_concurrent_agents`: hard ceiling — `[p]` dispatch and the auto-redispatcher will never push more agents into `busy` than this. Excess tasks stay `pending` and pick up as agents free.
-- `stagger_spawn_ms`: delay between spawning successive agents in one dispatch — prevents burst auth/rate-limit hits.
-- `default_plan_size`: the planner is told to aim for at most this many tasks. Smaller plans → less rate-limit pressure.
-- `default_max_new_agents`: default value for the Compose modal's "Max new agents" field.
-
-Tweak the file directly and restart the TUI (no live-reload yet).
+Edit this file (or use `swarmagent config set …`) and restart the TUI — config is loaded on launch, no live-reload yet.
 
 ## TUI Reference
 

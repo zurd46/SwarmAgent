@@ -8,7 +8,16 @@ import { App } from './App.js';
 import { startSweeper } from '../core/heartbeat.js';
 import { getDb } from '../shared/db.js';
 import { workspaceRoot, templatesDir, swarmagentDir } from '../shared/paths.js';
-import { writeDefaultConfig } from '../shared/config.js';
+import {
+  writeDefaultConfig,
+  getConfig,
+  setConfig,
+  getConfigWarnings,
+  parseConfigValue,
+  PLAN_LIMITS,
+  type SwarmAgentConfig,
+  type PlanName,
+} from '../shared/config.js';
 
 // Force a tight umask before any file/dir is touched: 0o077 means new files
 // land 0600 and new dirs 0700, even when the underlying writer (better-sqlite3
@@ -151,12 +160,111 @@ function ensureGitignore(): { wrote: boolean } {
   return { wrote: changed };
 }
 
+const configCmd = program
+  .command('config')
+  .description('View or change SwarmAgent settings (.swarmagent/config.json)');
+
+configCmd
+  .command('show', { isDefault: true })
+  .description('Print the active configuration plus any clamp warnings')
+  .action(() => {
+    getDb();
+    const cfg = getConfig();
+    console.log(JSON.stringify(cfg, null, 2));
+    const warnings = getConfigWarnings();
+    if (warnings.length > 0) {
+      console.log('');
+      for (const w of warnings) console.warn(`warning: ${w}`);
+    }
+    console.log('');
+    console.log(`Plan "${cfg.plan}": ${PLAN_LIMITS[cfg.plan].description}`);
+    console.log(`Recommended concurrent: ${PLAN_LIMITS[cfg.plan].recommended_concurrent}, soft ceiling: ${PLAN_LIMITS[cfg.plan].soft_ceiling}`);
+  });
+
+configCmd
+  .command('plans')
+  .description('List the available plan presets')
+  .action(() => {
+    for (const [name, limits] of Object.entries(PLAN_LIMITS)) {
+      console.log(`${name.padEnd(8)} · rec=${limits.recommended_concurrent} ceil=${limits.soft_ceiling} planSize=${limits.recommended_plan_size}`);
+      console.log(`         ${limits.description}`);
+    }
+  });
+
+configCmd
+  .command('set <key> <value>')
+  .description('Set a single config key (e.g. `swarmagent config set max_concurrent_agents 8`)')
+  .action((key: string, value: string) => {
+    getDb();
+    if (!(key in DEFAULT_CONFIG_KEYS)) {
+      console.error(`unknown config key "${key}". Valid keys: ${Object.keys(DEFAULT_CONFIG_KEYS).join(', ')}`);
+      process.exit(1);
+    }
+    try {
+      const parsed = parseConfigValue(key as keyof SwarmAgentConfig, value);
+      const next = setConfig({ [key]: parsed } as Partial<SwarmAgentConfig>);
+      console.log(`set ${key} = ${JSON.stringify(parsed)}`);
+      const warnings = getConfigWarnings();
+      for (const w of warnings) console.warn(`warning: ${w}`);
+      console.log('');
+      console.log(`active concurrency cap is now ${next.max_concurrent_agents}`);
+    } catch (e) {
+      console.error((e as Error).message);
+      process.exit(1);
+    }
+  });
+
+configCmd
+  .command('plan <name>')
+  .description('Switch to a plan preset (pro|max5x|max20x|api|custom) — also updates concurrent/plan_size defaults')
+  .action((name: string) => {
+    getDb();
+    if (!(name in PLAN_LIMITS)) {
+      console.error(`unknown plan "${name}". Valid: ${Object.keys(PLAN_LIMITS).join(', ')}`);
+      process.exit(1);
+    }
+    const limits = PLAN_LIMITS[name as PlanName];
+    const next = setConfig({
+      plan: name as PlanName,
+      max_concurrent_agents: limits.recommended_concurrent,
+      default_max_new_agents: limits.recommended_concurrent,
+      default_plan_size: limits.recommended_plan_size,
+    });
+    console.log(`Plan set to "${name}". ${limits.description}`);
+    console.log(`Tuning: max_concurrent_agents=${next.max_concurrent_agents}, default_plan_size=${next.default_plan_size}`);
+  });
+
+// Lookup table to validate config keys at the CLI surface (built lazily so we
+// only depend on DEFAULT_CONFIG once imported).
+const DEFAULT_CONFIG_KEYS: Record<keyof SwarmAgentConfig, true> = {
+  plan: true,
+  max_concurrent_agents: true,
+  stagger_spawn_ms: true,
+  default_plan_size: true,
+  default_max_new_agents: true,
+  capture_diffs: true,
+  auto_confirm_prompts: true,
+  detect_rate_limits: true,
+};
+
 program
   .command('tui', { isDefault: true })
   .description('Launch the orchestrator TUI (default)')
   .action(() => {
     // Ensure DB exists and sweeper runs while the TUI is open.
     getDb();
+    // Print any config clamp warnings to stderr before the TUI takes over so
+    // the user notices they edited their config to an unsafe value.
+    const cfg = getConfig();
+    for (const w of getConfigWarnings()) {
+      process.stderr.write(`swarmagent: ${w}\n`);
+    }
+    const planInfo = PLAN_LIMITS[cfg.plan];
+    if (cfg.plan === 'custom') {
+      process.stderr.write(`swarmagent: plan="custom" — no plan-aware safeguards beyond the hard cap.\n`);
+    } else {
+      process.stderr.write(`swarmagent: plan="${cfg.plan}" · ${planInfo.description}\n`);
+    }
     const sweeper = startSweeper(5000, { autoDispatch: true });
     const inst = render(<App />);
     inst.waitUntilExit().then(() => {
