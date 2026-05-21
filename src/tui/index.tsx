@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { App } from './App.js';
 import { startSweeper } from '../core/heartbeat.js';
 import { getDb } from '../shared/db.js';
-import { workspaceRoot, templatesDir, autoagentDir } from '../shared/paths.js';
+import { workspaceRoot, templatesDir, swarmagentDir } from '../shared/paths.js';
 import { writeDefaultConfig } from '../shared/config.js';
 
 // Force a tight umask before any file/dir is touched: 0o077 means new files
@@ -17,13 +17,13 @@ process.umask(0o077);
 
 const program = new Command();
 program
-  .name('autoagent')
+  .name('swarmagent')
   .description('TUI orchestrator for multiple coordinated Claude Code instances')
   .version('0.1.0');
 
 program
   .command('install-contract')
-  .description('Write the AutoAgent CLAUDE.md contract to the current workspace')
+  .description('Write the SwarmAgent CLAUDE.md contract to the current workspace')
   .option('--force', 'overwrite an existing CLAUDE.md')
   .action((opts) => {
     const src = resolve(templatesDir(), 'CLAUDE.md');
@@ -34,17 +34,17 @@ program
     const dest = join(workspaceRoot(), 'CLAUDE.md');
     if (existsSync(dest) && !opts.force) {
       const existing = readFileSync(dest, 'utf8');
-      if (existing.includes('AutoAgent contract')) {
-        console.log(`CLAUDE.md already contains the AutoAgent contract — nothing to do.`);
+      if (existing.includes('SwarmAgent contract')) {
+        console.log(`CLAUDE.md already contains the SwarmAgent contract — nothing to do.`);
         return;
       }
       const merged = `${existing.trim()}\n\n${readFileSync(src, 'utf8')}`;
       writeFileSync(dest, merged);
-      console.log(`Appended AutoAgent contract to existing CLAUDE.md`);
+      console.log(`Appended SwarmAgent contract to existing CLAUDE.md`);
       return;
     }
     writeFileSync(dest, readFileSync(src, 'utf8'));
-    console.log(`Wrote AutoAgent contract to ${dest}`);
+    console.log(`Wrote SwarmAgent contract to ${dest}`);
   });
 
 function ensureClaudeSettings(): { wrote: boolean; path: string } {
@@ -108,9 +108,9 @@ function ensureClaudeSettings(): { wrote: boolean; path: string } {
 
 program
   .command('init')
-  .description('Initialize .autoagent/ in the current workspace and install the contract')
+  .description('Initialize .swarmagent/ in the current workspace and install the contract')
   .action(() => {
-    const dir = autoagentDir();
+    const dir = swarmagentDir();
     const agentsDir = join(dir, 'agents');
     if (!existsSync(agentsDir)) mkdirSync(agentsDir, { recursive: true });
     getDb(); // creates db + runs migrations
@@ -120,9 +120,9 @@ program
       console.log(`Wrote CLAUDE.md`);
     } else {
       const existing = readFileSync(dest, 'utf8');
-      if (!existing.includes('AutoAgent contract')) {
+      if (!existing.includes('SwarmAgent contract')) {
         writeFileSync(dest, `${existing.trim()}\n\n${readFileSync(resolve(templatesDir(), 'CLAUDE.md'), 'utf8')}`);
-        console.log(`Appended AutoAgent contract to CLAUDE.md`);
+        console.log(`Appended SwarmAgent contract to CLAUDE.md`);
       }
     }
     const claude = ensureClaudeSettings();
@@ -130,13 +130,13 @@ program
     const cfg = writeDefaultConfig();
     if (cfg.wrote) console.log(`Wrote ${cfg.path} (max_concurrent_agents, stagger, plan size, …)`);
     const gitignoreUpdated = ensureGitignore();
-    if (gitignoreUpdated.wrote) console.log(`Updated .gitignore (.autoagent/ + .claude/settings.local.json)`);
-    console.log(`Initialized AutoAgent in ${workspaceRoot()}`);
+    if (gitignoreUpdated.wrote) console.log(`Updated .gitignore (.swarmagent/ + .claude/settings.local.json)`);
+    console.log(`Initialized SwarmAgent in ${workspaceRoot()}`);
   });
 
 function ensureGitignore(): { wrote: boolean } {
   const path = join(workspaceRoot(), '.gitignore');
-  const needed = ['.autoagent/', '.claude/settings.local.json'];
+  const needed = ['.swarmagent/', '.claude/settings.local.json'];
   let body = existsSync(path) ? readFileSync(path, 'utf8') : '';
   let changed = false;
   for (const entry of needed) {

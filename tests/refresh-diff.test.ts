@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const WORKSPACE = mkdtempSync(join(tmpdir(), 'aa-refresh-'));
-process.env.AUTOAGENT_WORKSPACE = WORKSPACE;
+process.env.SWARMAGENT_WORKSPACE = WORKSPACE;
 
 const target = join(WORKSPACE, 'file.txt');
 writeFileSync(target, 'before\n');

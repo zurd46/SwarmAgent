@@ -1,6 +1,6 @@
 /**
  * Worker process for concurrent-race.test.ts.
- * Env in: AUTOAGENT_WORKSPACE, AA_TASK_ID, AA_LOCK_PATH, AA_WORKER_IDX.
+ * Env in: SWARMAGENT_WORKSPACE, AA_TASK_ID, AA_LOCK_PATH, AA_WORKER_IDX.
  * Prints one JSON line to stdout.
  */
 import { registerAgent } from '../src/core/registry.js';
@@ -16,7 +16,7 @@ if (!taskId || !lockPath) {
   process.exit(2);
 }
 
-registerAgent({ id, name: `race-${idx}`, workspace: process.env.AUTOAGENT_WORKSPACE ?? '' });
+registerAgent({ id, name: `race-${idx}`, workspace: process.env.SWARMAGENT_WORKSPACE ?? '' });
 
 // Random small delay to encourage interleaving.
 await new Promise((r) => setTimeout(r, Math.random() * 30));

@@ -1,13 +1,13 @@
-# AutoAgent contract — multi-instance coordination
+# SwarmAgent contract — multi-instance coordination
 
 **You are one of several Claude Code instances working on this codebase simultaneously.**
 Other instances may be editing files right now. Coordination is mandatory.
 
 Your identity is in the environment:
-- `AUTOAGENT_AGENT_ID` — your unique id (e.g. `a-xk29fn`)
-- `AUTOAGENT_AGENT_NAME` — your human-readable name
-- `AUTOAGENT_WORKSPACE` — the shared workspace
-- `AUTOAGENT_TMUX_SESSION` — your tmux session name
+- `SWARMAGENT_AGENT_ID` — your unique id (e.g. `a-xk29fn`)
+- `SWARMAGENT_AGENT_NAME` — your human-readable name
+- `SWARMAGENT_WORKSPACE` — the shared workspace
+- `SWARMAGENT_TMUX_SESSION` — your tmux session name
 
 All coordination happens through the `coord` CLI. It is safe to call frequently — every command is fast and atomic.
 
@@ -122,11 +122,11 @@ coord msg inbox           # check your own inbox regularly
 | Message another agent | `coord msg send --to <agent_id> --content "..."` |
 | Read inbox | `coord msg inbox` |
 
-All commands accept `AUTOAGENT_JSON=1` for JSON output, useful when you want to parse results.
+All commands accept `SWARMAGENT_JSON=1` for JSON output, useful when you want to parse results.
 
 ## Dispatches from the orchestrator
 
-The human may type a high-level prompt into the AutoAgent TUI. The orchestrator decomposes it into subtasks and assigns one to you by sending a message that begins with `[AutoAgent dispatch]` into your tmux session. When you see that message:
+The human may type a high-level prompt into the SwarmAgent TUI. The orchestrator decomposes it into subtasks and assigns one to you by sending a message that begins with `[SwarmAgent dispatch]` into your tmux session. When you see that message:
 
 1. Run `coord task show <task_id>` to read the full description.
 2. Run `coord task start <task_id>` to flip its status to `in_progress`.

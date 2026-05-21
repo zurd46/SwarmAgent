@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const WORKSPACE = mkdtempSync(join(tmpdir(), 'aa-symlink-'));
-process.env.AUTOAGENT_WORKSPACE = WORKSPACE;
+process.env.SWARMAGENT_WORKSPACE = WORKSPACE;
 
 const target = join(WORKSPACE, 'file.txt');
 const link = join(WORKSPACE, 'link.txt');

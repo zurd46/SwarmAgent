@@ -15,7 +15,7 @@ export const Header: React.FC<HeaderProps> = ({ view, agentCount, taskPending, t
     <Box borderStyle="round" borderColor="cyan" paddingX={1} flexDirection="column">
       <Box justifyContent="space-between">
         <Text>
-          <Text bold color="cyan">AutoAgent</Text>
+          <Text bold color="cyan">SwarmAgent</Text>
           <Text dimColor> · {workspaceRoot()}</Text>
         </Text>
         <Text>

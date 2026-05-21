@@ -2,7 +2,7 @@
 import { Command } from 'commander';
 import { writeFileSync, existsSync, mkdirSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
-import { autoagentDir, workspaceRoot } from '../shared/paths.js';
+import { swarmagentDir, workspaceRoot } from '../shared/paths.js';
 
 // Force a tight umask before any file/dir is touched: 0o077 means new files
 // land 0600 and new dirs 0700, even when the underlying writer (better-sqlite3
@@ -47,7 +47,7 @@ import type { TaskStatus } from '../shared/types.js';
 const program = new Command();
 program
   .name('coord')
-  .description('AutoAgent coordinator — instance-side CLI for multi-agent orchestration')
+  .description('SwarmAgent coordinator — instance-side CLI for multi-agent orchestration')
   .version('0.1.0');
 
 // ---------- agent identity ----------
@@ -58,21 +58,21 @@ interface AgentIdentity {
 }
 
 function identityPath(): string {
-  return join(autoagentDir(), 'agents', `${currentAgentId()}.json`);
+  return join(swarmagentDir(), 'agents', `${currentAgentId()}.json`);
 }
 
 function currentAgentId(): string {
-  const fromEnv = process.env.AUTOAGENT_AGENT_ID;
+  const fromEnv = process.env.SWARMAGENT_AGENT_ID;
   if (!fromEnv) {
     throw new Error(
-      'AUTOAGENT_AGENT_ID is not set. Either run inside an AutoAgent-spawned tmux session, or pass --agent <id>.',
+      'SWARMAGENT_AGENT_ID is not set. Either run inside a SwarmAgent-spawned tmux session, or pass --agent <id>.',
     );
   }
   return fromEnv;
 }
 
 function persistIdentity(id: string, name: string): void {
-  const dir = join(autoagentDir(), 'agents');
+  const dir = join(swarmagentDir(), 'agents');
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
     chmodSync(dir, 0o700);
@@ -177,7 +177,7 @@ function parseTagsCsv(csv: string): string[] {
 }
 
 function ok(data: unknown): void {
-  if (process.env.AUTOAGENT_JSON === '1') {
+  if (process.env.SWARMAGENT_JSON === '1') {
     console.log(JSON.stringify(data));
   } else if (typeof data === 'string') {
     console.log(data);
@@ -187,7 +187,7 @@ function ok(data: unknown): void {
 }
 
 function err(message: string, code = 1): never {
-  if (process.env.AUTOAGENT_JSON === '1') {
+  if (process.env.SWARMAGENT_JSON === '1') {
     console.error(JSON.stringify({ error: message }));
   } else {
     console.error(`error: ${message}`);
@@ -200,7 +200,7 @@ function err(message: string, code = 1): never {
 program
   .command('register')
   .description('Register (or re-register) this instance with the coordinator')
-  .requiredOption('--id <id>', 'agent id (typically from AUTOAGENT_AGENT_ID)')
+  .requiredOption('--id <id>', 'agent id (typically from SWARMAGENT_AGENT_ID)')
   .requiredOption('--name <name>', 'human-readable name')
   .option('--tmux <session>', 'tmux session name')
   .option('--meta <json>', 'arbitrary metadata as JSON string')
@@ -237,7 +237,7 @@ program
 program
   .command('heartbeat')
   .description('Send a heartbeat so the coordinator knows this agent is alive')
-  .option('--agent <id>', 'agent id (defaults to AUTOAGENT_AGENT_ID)')
+  .option('--agent <id>', 'agent id (defaults to SWARMAGENT_AGENT_ID)')
   .option('--status <s>', 'optional status: idle|busy|stale|stopped')
   .action((opts) => {
     const id = requireAgentOpt(opts);

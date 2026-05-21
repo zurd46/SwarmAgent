@@ -2,12 +2,12 @@ import { mkdirSync, existsSync, chmodSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 export function workspaceRoot(): string {
-  return process.env.AUTOAGENT_WORKSPACE
-    ? resolve(process.env.AUTOAGENT_WORKSPACE)
+  return process.env.SWARMAGENT_WORKSPACE
+    ? resolve(process.env.SWARMAGENT_WORKSPACE)
     : process.cwd();
 }
 
-// `.autoagent/` holds the SQLite state file (with file snapshots and knowledge
+// `.swarmagent/` holds the SQLite state file (with file snapshots and knowledge
 // content), agent identity JSON, dispatch briefings, and config — none of it
 // should be readable by other local users. Force-tighten to 0700 on both
 // create and access in case an earlier run made it world-traversable.
@@ -19,19 +19,19 @@ function tightenDir(dir: string): void {
   }
 }
 
-export function autoagentDir(workspace = workspaceRoot()): string {
-  const dir = join(workspace, '.autoagent');
+export function swarmagentDir(workspace = workspaceRoot()): string {
+  const dir = join(workspace, '.swarmagent');
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
   tightenDir(dir);
   return dir;
 }
 
 export function dbPath(workspace = workspaceRoot()): string {
-  return join(autoagentDir(workspace), 'state.db');
+  return join(swarmagentDir(workspace), 'state.db');
 }
 
 export function logsDir(workspace = workspaceRoot()): string {
-  const dir = join(autoagentDir(workspace), 'logs');
+  const dir = join(swarmagentDir(workspace), 'logs');
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
   tightenDir(dir);
   return dir;

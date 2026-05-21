@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { writeFileSync, mkdirSync, existsSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
-import { autoagentDir } from '../shared/paths.js';
+import { swarmagentDir } from '../shared/paths.js';
 import { createTask, claimTask, listTasks } from './tasks.js';
 import { listAgents, logActivity, setCurrentTask, setStatus } from './registry.js';
 import { sendKeys } from './tmux.js';
@@ -22,7 +22,7 @@ export interface TaskPlan {
   raw_response?: string;
 }
 
-const DECOMPOSER_SYSTEM = `You are the planner for AutoAgent, a multi-agent coding system. You decompose a single user request into a parallelizable list of subtasks that will be executed by separate Claude Code instances working on the same codebase.
+const DECOMPOSER_SYSTEM = `You are the planner for SwarmAgent, a multi-agent coding system. You decompose a single user request into a parallelizable list of subtasks that will be executed by separate Claude Code instances working on the same codebase.
 
 Hard rules:
 - Output ONLY valid JSON, no markdown fences, no prose, no preamble.
@@ -390,20 +390,20 @@ function pickAgent(tags: string[], matchTags: boolean): Agent | null {
 
 function sendDispatchKeys(session: string, task: Task): void {
   // Two-step dispatch:
-  //   1. Write the full briefing to .autoagent/dispatches/<task_id>.md
+  //   1. Write the full briefing to .swarmagent/dispatches/<task_id>.md
   //   2. Type a SHORT instruction into Claude's input asking it to read that
   //      file and execute. This avoids tmux send-keys quoting issues with
   //      long messages that contain backticks, brackets and quotes.
   const briefingPath = writeDispatchBriefing(task);
   const title = task.title.replace(/\s+/g, ' ').trim();
   const short =
-    `[AutoAgent dispatch] You have been claimed for task ${task.id} ("${title}"). ` +
+    `[SwarmAgent dispatch] You have been claimed for task ${task.id} ("${title}"). ` +
     `Read ${briefingPath} now, then follow the instructions inside it exactly.`;
   sendKeys(session, short);
 }
 
 function writeDispatchBriefing(task: Task): string {
-  const dir = join(autoagentDir(), 'dispatches');
+  const dir = join(swarmagentDir(), 'dispatches');
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
     chmodSync(dir, 0o700);
@@ -411,7 +411,7 @@ function writeDispatchBriefing(task: Task): string {
     // best-effort
   }
   const path = join(dir, `${task.id}.md`);
-  const body = `# AutoAgent dispatch · ${task.id}
+  const body = `# SwarmAgent dispatch · ${task.id}
 
 **Title:** ${task.title}
 
@@ -428,7 +428,7 @@ ${task.tags ? `**Tags:** ${task.tags}\n` : ''}
    – check if another agent already documented something relevant; reuse it.
 4. **Before editing any file**, run \`coord lock acquire <path> --task ${task.id} --reason "..."\`. If it fails with a lock conflict, do NOT edit that file; either pick a different sub-area or \`coord task block ${task.id} --reason "..."\` and stop.
 5. Do the work. Publish progress as you go: \`coord progress "what I'm doing now"\`.
-6. \`coord lock release <path>\` when you're done with a file. AutoAgent captures the diff at this moment, so always release.
+6. \`coord lock release <path>\` when you're done with a file. SwarmAgent captures the diff at this moment, so always release.
 7. Share any non-obvious learning: \`coord knowledge add --kind finding --title "..." --content "..." --task ${task.id}\`.
 8. Finish: \`coord task done ${task.id} --result "1-2 sentences on what shipped"\`. This releases your locks and frees your agent.
 9. If more pending tasks are waiting, run \`coord task next\` to pull one. Otherwise wait for the next dispatch.

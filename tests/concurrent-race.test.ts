@@ -53,12 +53,12 @@ function runScript(script: string, env: Record<string, string>): Promise<string>
 
 async function main(): Promise<void> {
   console.error(`[race] workspace=${WORKSPACE} workers=${WORKERS}`);
-  const seedJson = await runScript(SEED_SCRIPT, { AUTOAGENT_WORKSPACE: WORKSPACE });
+  const seedJson = await runScript(SEED_SCRIPT, { SWARMAGENT_WORKSPACE: WORKSPACE });
   const taskId = (JSON.parse(seedJson) as { id: string }).id;
   console.error(`[race] seeded task ${taskId}`);
 
   const workerEnv = {
-    AUTOAGENT_WORKSPACE: WORKSPACE,
+    SWARMAGENT_WORKSPACE: WORKSPACE,
     AA_TASK_ID: taskId,
     AA_LOCK_PATH: LOCKED_FILE,
   };

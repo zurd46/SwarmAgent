@@ -29,7 +29,7 @@ export const LIMITS = {
 // Matches the bulk of ANSI / VT100 escape sequences (CSI, OSC, single-shift
 // SS2/SS3, plus the standalone ESC byte). We intentionally match conservatively;
 // some valid text containing an isolated 0x1B will lose that byte, which is the
-// right trade-off here because nothing inside AutoAgent legitimately needs to
+// right trade-off here because nothing inside SwarmAgent legitimately needs to
 // store raw escapes.
 const ANSI_ESCAPE_RE =
   // eslint-disable-next-line no-control-regex

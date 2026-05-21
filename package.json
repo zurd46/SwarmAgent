@@ -4,7 +4,7 @@
   "description": "TUI orchestrator for multiple coordinated Claude Code instances",
   "type": "module",
   "bin": {
-    "autoagent": "./dist/tui/index.js",
+    "swarmagent": "./dist/tui/index.js",
     "coord": "./dist/coord/index.js"
   },
   "files": [

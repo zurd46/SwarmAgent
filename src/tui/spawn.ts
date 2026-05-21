@@ -39,13 +39,13 @@ function findCoordBin(): string {
 }
 
 /**
- * Drop a tiny `coord` shim into `.autoagent/bin/coord` and return that bin
+ * Drop a tiny `coord` shim into `.swarmagent/bin/coord` and return that bin
  * directory. Prepending this dir to PATH inside the tmux session guarantees
- * `coord` is callable from Claude's Bash tool no matter how AutoAgent was
+ * `coord` is callable from Claude's Bash tool no matter how SwarmAgent was
  * installed — global npm link, local node_modules, or running from source.
  */
 function ensureCoordShim(workspace: string, realCoord: string): string {
-  const binDir = join(workspace, '.autoagent', 'bin');
+  const binDir = join(workspace, '.swarmagent', 'bin');
   if (!existsSync(binDir)) mkdirSync(binDir, { recursive: true, mode: 0o700 });
   try {
     chmodSync(binDir, 0o700);
@@ -55,7 +55,7 @@ function ensureCoordShim(workspace: string, realCoord: string): string {
   const shimPath = join(binDir, 'coord');
   const escaped = realCoord.replace(/'/g, `'\\''`);
   const script = `#!/usr/bin/env bash
-# AutoAgent shim — invokes the real coord CLI no matter where it lives.
+# SwarmAgent shim — invokes the real coord CLI no matter where it lives.
 exec '${escaped}' "$@"
 `;
   let need = true;
@@ -149,7 +149,7 @@ export function spawnAgent(opts: SpawnAgentOpts): SpawnResult {
   ensureClaudeSettingsForSpawn(cwd);
   const coordBin = findCoordBin();
   const coordShimDir = ensureCoordShim(cwd, coordBin);
-  // We rely on `.claude/settings.local.json` (written by `autoagent init`)
+  // We rely on `.claude/settings.local.json` (written by `swarmagent init`)
   // to pre-approve coord/edit/bash etc. — that avoids triggering Claude's
   // "Bypass Permissions" warning prompt, which is a default-No dialog that
   // would kill the session if we mishandled the keystrokes.
@@ -167,13 +167,13 @@ export function spawnAgent(opts: SpawnAgentOpts): SpawnResult {
   // a banner with the contract reminder, then launches claude.
   const claudeMdInWorkspace = resolve(cwd, 'CLAUDE.md');
   const templateClaudeMd = resolve(templatesDir(), 'CLAUDE.md');
-  const hasContract = existsSync(claudeMdInWorkspace) && readFileSync(claudeMdInWorkspace, 'utf8').includes('AutoAgent contract');
+  const hasContract = existsSync(claudeMdInWorkspace) && readFileSync(claudeMdInWorkspace, 'utf8').includes('SwarmAgent contract');
 
   // Heredoc-style banner the user (and Claude) sees when attaching.
   const banner = [
     `echo ''`,
     `echo '╔══════════════════════════════════════════════════════════════════╗'`,
-    `echo '║  AutoAgent instance: ${opts.name.padEnd(38)} ║'`,
+    `echo '║  SwarmAgent instance: ${opts.name.padEnd(38)} ║'`,
     `echo '║  agent_id: ${agentId.padEnd(48)} ║'`,
     `echo '║  Read CLAUDE.md before you start. Use coord for all coordination. ║'`,
     `echo '╚══════════════════════════════════════════════════════════════════╝'`,
@@ -183,7 +183,7 @@ export function spawnAgent(opts: SpawnAgentOpts): SpawnResult {
   const heartbeatLoop = `( while sleep 10; do "${coordBin}" heartbeat --agent "${agentId}" >/dev/null 2>&1 || exit 0; done ) &`;
 
   // Prepend the coord shim dir to PATH so Claude's Bash tool can always
-  // resolve `coord` by bare name, regardless of how AutoAgent was installed.
+  // resolve `coord` by bare name, regardless of how SwarmAgent was installed.
   const pathPrepend = `export PATH="${coordShimDir}:$PATH"`;
 
   const launch = `${pathPrepend} && ${banner} && ${heartbeatLoop} ${claudeBin}`;
@@ -195,10 +195,10 @@ export function spawnAgent(opts: SpawnAgentOpts): SpawnResult {
     cwd,
     command: shellCmd,
     env: {
-      AUTOAGENT_AGENT_ID: agentId,
-      AUTOAGENT_AGENT_NAME: opts.name,
-      AUTOAGENT_WORKSPACE: cwd,
-      AUTOAGENT_TMUX_SESSION: session,
+      SWARMAGENT_AGENT_ID: agentId,
+      SWARMAGENT_AGENT_NAME: opts.name,
+      SWARMAGENT_WORKSPACE: cwd,
+      SWARMAGENT_TMUX_SESSION: session,
     },
   });
 
@@ -207,7 +207,7 @@ export function spawnAgent(opts: SpawnAgentOpts): SpawnResult {
   ];
   if (!hasContract) {
     messageParts.push(
-      `⚠ no AutoAgent CLAUDE.md found in workspace — run "autoagent install-contract" to write the multi-agent contract.`,
+      `⚠ no SwarmAgent CLAUDE.md found in workspace — run "swarmagent install-contract" to write the multi-agent contract.`,
     );
   }
   return {

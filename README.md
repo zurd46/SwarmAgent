@@ -1,6 +1,6 @@
 <div align="center">
 
-# AutoAgent
+# SwarmAgent
 
 **TUI orchestrator for running multiple Claude Code instances in parallel — with coordinated task claiming, file locking, knowledge sharing, and inter-agent messaging.**
 
@@ -16,7 +16,7 @@
 ---
 
 ```
-┌─ AutoAgent ─ /your/workspace ──────── view: dashboard ─┐
+┌─ SwarmAgent ─ /your/workspace ──────── view: dashboard ─┐
 │ agents 3   pending 4   active 2   tmux ok              │
 └────────────────────────────────────────────────────────┘
 ┌─ Agents ────────────────┐┌─ Task Board ───────────────┐
@@ -35,7 +35,7 @@
 
 ## Table of Contents
 
-- [Why AutoAgent?](#why-autoagent)
+- [Why SwarmAgent?](#why-swarmagent)
 - [Features](#features)
 - [Architecture](#architecture)
 - [Prerequisites](#prerequisites)
@@ -52,11 +52,11 @@
 - [Contributing](#contributing)
 - [License](#license)
 
-## Why AutoAgent?
+## Why SwarmAgent?
 
 Running a single Claude Code instance is great. Running **five of them on the same codebase** is chaos — overlapping edits, duplicated work, lost context.
 
-AutoAgent fixes that by giving every Claude instance:
+SwarmAgent fixes that by giving every Claude instance:
 
 - A **shared, atomic task queue** so two agents never grab the same work.
 - **Exclusive file locks** so two agents never edit the same file.
@@ -89,7 +89,7 @@ The result: a team of Claude instances that behaves like a coordinated team, not
                                   │ watches / spawns
                                   ▼
                        ┌───────────────────────┐
-                       │   AutoAgent TUI       │   Ink + React
+                       │   SwarmAgent TUI       │   Ink + React
                        │   (orchestrator)      │   read-mostly, polls ~750ms
                        └──────────┬────────────┘
                                   │
@@ -105,7 +105,7 @@ The result: a team of Claude instances that behaves like a coordinated team, not
                └─────────┬───────┴─────────┬───────┘
                          ▼                 ▼
                 ┌─────────────────────────────────┐
-                │  .autoagent/state.db (SQLite)   │
+                │  .swarmagent/state.db (SQLite)   │
                 │  tasks · locks · knowledge ·    │
                 │  messages · activity · agents   │
                 └─────────────────────────────────┘
@@ -113,7 +113,7 @@ The result: a team of Claude instances that behaves like a coordinated team, not
 
 - **One TUI orchestrator** observes and configures — it does *not* feed commands into Claude sessions.
 - **N Claude Code instances**, each in its own tmux session with a unique `agent_id`.
-- **One shared SQLite DB** at `.autoagent/state.db` — WAL mode, atomic transactions.
+- **One shared SQLite DB** at `.swarmagent/state.db` — WAL mode, atomic transactions.
 - **A `coord` CLI** is the only way agents touch shared state. Every command is atomic.
 - **A `CLAUDE.md` contract** is installed into the workspace and tells each Claude instance how to coordinate.
 
@@ -132,40 +132,40 @@ The result: a team of Claude instances that behaves like a coordinated team, not
 npm install -g github:zurd46/AutoAgent
 ```
 
-This exposes `autoagent` and `coord` on your PATH everywhere. To use AutoAgent in any project:
+This exposes `swarmagent` and `coord` on your PATH everywhere. To use SwarmAgent in any project:
 
 ```bash
 cd /path/to/any/project
-autoagent init     # writes CLAUDE.md, .autoagent/, .claude/settings.local.json, .gitignore
-autoagent          # launch TUI
+swarmagent init     # writes CLAUDE.md, .swarmagent/, .claude/settings.local.json, .gitignore
+swarmagent          # launch TUI
 ```
 
-What `autoagent init` writes into the target project (idempotent — re-runs are safe):
+What `swarmagent init` writes into the target project (idempotent — re-runs are safe):
 
 | Path | Purpose |
 |---|---|
-| `CLAUDE.md` | The AutoAgent contract every spawned Claude instance reads on startup |
-| `.autoagent/state.db` | Shared SQLite (tasks, locks, knowledge, messages, file changes) |
-| `.autoagent/config.json` | Project-local settings: concurrency cap, plan size, stagger |
+| `CLAUDE.md` | The SwarmAgent contract every spawned Claude instance reads on startup |
+| `.swarmagent/state.db` | Shared SQLite (tasks, locks, knowledge, messages, file changes) |
+| `.swarmagent/config.json` | Project-local settings: concurrency cap, plan size, stagger |
 | `.claude/settings.local.json` | Pre-approved tools so Claude doesn't show the Bypass-Permissions prompt |
-| `.gitignore` | Adds `.autoagent/` and `.claude/settings.local.json` |
+| `.gitignore` | Adds `.swarmagent/` and `.claude/settings.local.json` |
 
 ### Alternative: per-project dev-dependency
 
 ```bash
 cd /path/to/your/project
 npm install --save-dev github:zurd46/AutoAgent
-npx autoagent init
-npx autoagent
+npx swarmagent init
+npx swarmagent
 ```
 
-Useful if each repo should pin its own AutoAgent version. You can also add `"agents": "autoagent"` to `scripts` and run `npm run agents`.
+Useful if each repo should pin its own SwarmAgent version. You can also add `"agents": "swarmagent"` to `scripts` and run `npm run agents`.
 
 ### From source (for development)
 
 ```bash
-git clone https://github.com/zurd46/AutoAgent.git
-cd AutoAgent
+git clone https://github.com/zurd46/SwarmAgent.git
+cd SwarmAgent
 npm install
 npm run build
 npm link
@@ -177,11 +177,11 @@ npm link
 # 1. Go to the project you want a swarm to work on.
 cd /path/to/your/project
 
-# 2. Initialize AutoAgent — creates .autoagent/ and installs the CLAUDE.md contract.
-autoagent init
+# 2. Initialize SwarmAgent — creates .swarmagent/ and installs the CLAUDE.md contract.
+swarmagent init
 
 # 3. Launch the TUI.
-autoagent
+swarmagent
 
 # 4. Inside the TUI:
 #    [p]  enter a high-level prompt — orchestrator decomposes it via `claude -p`
@@ -200,7 +200,7 @@ Once attached, you have a normal Claude Code session — except `coord` is on `P
 
 ## Respecting Claude Code's rate limits
 
-Running 5 Claude Code instances in parallel uses 5× the tokens of one. Per `.autoagent/config.json`:
+Running 5 Claude Code instances in parallel uses 5× the tokens of one. Per `.swarmagent/config.json`:
 
 ```json
 {
@@ -290,11 +290,11 @@ coord activity                          # global event feed
 coord task list --status in_progress    # what's actively being worked on
 ```
 
-All commands support `AUTOAGENT_JSON=1` for machine-readable output.
+All commands support `SWARMAGENT_JSON=1` for machine-readable output.
 
 ## How agents coordinate
 
-The `CLAUDE.md` contract (in [`templates/CLAUDE.md`](templates/CLAUDE.md)) is installed into every workspace by `autoagent init`. It teaches each Claude instance the hard rules:
+The `CLAUDE.md` contract (in [`templates/CLAUDE.md`](templates/CLAUDE.md)) is installed into every workspace by `swarmagent init`. It teaches each Claude instance the hard rules:
 
 1. **Never edit a file you don't hold a lock on.**
 2. **Never work on a task that isn't `claimed` or `in_progress` by you.**
@@ -324,7 +324,7 @@ src/
   tui/            Ink TUI: App, components, hooks, spawn
 templates/
   CLAUDE.md       the contract installed into each workspace
-.autoagent/       (created in your target workspace)
+.swarmagent/       (created in your target workspace)
   state.db        shared SQLite database (WAL)
   agents/         identity files per agent
   logs/           reserved for future use
@@ -345,7 +345,7 @@ npm run build                     # compile to dist/
 - **Coordination layer, not a sandbox.** Agents that ignore the contract can still trample each other. The contract just makes it natural to do the right thing.
 - **Single-TUI design.** The TUI polls SQLite at ~750ms. Multiple TUI processes against the same DB are not a tested configuration.
 - **macOS / Linux only.** tmux is a hard dependency.
-- **Requires Claude Code CLI.** AutoAgent does not embed an LLM — it orchestrates instances of the official Claude Code CLI.
+- **Requires Claude Code CLI.** SwarmAgent does not embed an LLM — it orchestrates instances of the official Claude Code CLI.
 
 ## Roadmap
 
